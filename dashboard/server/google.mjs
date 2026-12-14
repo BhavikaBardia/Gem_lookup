@@ -1,17 +1,23 @@
 import { sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isDeleted, normalizeBidNumber } from "./tenders.mjs";
 
 export const sheetId = process.env.GOOGLE_SHEET_ID || "1Q1tYUHIaeKAd5ZLGbjxaYyp2vtqw2uTONwXGtDDsjTY";
 export const sheetGid = Number(process.env.GOOGLE_SHEET_GID ?? 279476442);
 export const sheetUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit#gid=${sheetGid}`;
 export const googleEnabled = Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+export const googleWriteEnabled = googleEnabled && process.env.GOOGLE_SHEETS_WRITE === "1";
 
 const tokenUrl = "https://oauth2.googleapis.com/token";
+const sheetsUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`;
+const deletedTab = "GeM Deleted Tenders";
+const deletedHeader = ["Bid number", "Deleted", "Deleted at (UTC)"];
+const markerHeader = "Deleted in dashboard";
 let token;
 
 async function googleJson(url, options) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(8_000) });
-  if (!response.ok) throw new Error(`Google returned HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`Google returned HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
 
@@ -25,7 +31,7 @@ async function accessToken() {
   const header = encode({ alg: "RS256", typ: "JWT" });
   const claims = encode({
     iss: account.client_email,
-    scope: "https://www.googleapis.com/auth/spreadsheets.readonly",
+    scope: `https://www.googleapis.com/auth/spreadsheets${googleWriteEnabled ? "" : ".readonly"}`,
     aud: tokenUrl,
     iat: now,
     exp: now + 3600,
@@ -41,7 +47,7 @@ async function accessToken() {
 }
 
 function cellValue(cell) {
-  const value = cell.effectiveValue;
+  const value = cell?.effectiveValue;
   if (!value) return null;
   const format = cell.effectiveFormat?.numberFormat?.type;
   if (typeof value.numberValue === "number" && ["DATE", "DATE_TIME"].includes(format)) {
@@ -51,21 +57,95 @@ function cellValue(cell) {
   return value.stringValue ?? value.numberValue ?? value.boolValue ?? null;
 }
 
-export async function readGoogleSheet() {
-  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`);
-  const options = { headers: { Authorization: `Bearer ${await accessToken()}` } };
-  url.searchParams.set("fields", "sheets(properties(sheetId,title))");
-  const metadata = await googleJson(url, options);
-  const title = metadata.sheets?.find(sheet => sheet.properties.sheetId === sheetGid)?.properties.title;
-  if (!title) throw new Error("The configured Google tab could not be found");
+function sheetRows(sheet) {
+  return (sheet?.data?.[0]?.rowData ?? []).map(row => ({
+    values: (row.values ?? []).map(cellValue),
+    links: (row.values ?? []).map(cell => cell?.hyperlink),
+  }));
+}
 
-  url.searchParams.set("ranges", `'${title.replaceAll("'", "''")}'!A:AZ`);
+const quoteTitle = title => `'${title.replaceAll("'", "''")}'`;
+
+async function readRegister() {
+  const url = new URL(sheetsUrl);
+  const options = { headers: { Authorization: `Bearer ${await accessToken()}` } };
+  url.searchParams.set("fields", "sheets(properties(sheetId,title,gridProperties(columnCount)))");
+  const metadata = await googleJson(url, options);
+  const properties = (metadata.sheets ?? []).map(sheet => sheet.properties);
+  const register = properties.find(sheet => sheet.sheetId === sheetGid);
+  if (!register) throw new Error("The configured Google tab could not be found");
+  const ledger = properties.find(sheet => sheet.title === deletedTab);
+
+  url.searchParams.append("ranges", quoteTitle(register.title));
+  if (ledger) url.searchParams.append("ranges", `${quoteTitle(deletedTab)}!A:C`);
   url.searchParams.set("fields", "sheets(properties(sheetId),data(rowData(values(effectiveValue,effectiveFormat(numberFormat(type)),hyperlink))))");
   const spreadsheet = await googleJson(url, options);
-  const sheet = spreadsheet.sheets?.find(item => item.properties.sheetId === sheetGid);
+  const sheet = spreadsheet.sheets?.find(item => item.properties.sheetId === register.sheetId);
   if (!sheet) throw new Error("The configured Google tab could not be read");
-  return (sheet.data?.[0]?.rowData ?? []).map(row => ({
-    values: (row.values ?? []).map(cellValue),
-    links: (row.values ?? []).map(cell => cell.hyperlink),
-  }));
+  const ledgerRows = sheetRows(spreadsheet.sheets?.find(item => item.properties.sheetId === ledger?.sheetId));
+  const ledgerHeader = ledgerRows[0]?.values ?? [];
+  if (ledgerHeader.length && !deletedHeader.every((label, index) => ledgerHeader[index] === label)) {
+    throw new Error(`Unexpected header in ${deletedTab}.`);
+  }
+  const deleted = new Set(ledgerRows.slice(1).filter(row => isDeleted(row.values[1])).map(row => normalizeBidNumber(row.values[0])));
+  return { rows: sheetRows(sheet), register, ledger, ledgerHeader, deleted, properties, options };
+}
+
+export async function readGoogleSheet() {
+  const { rows, deleted } = await readRegister();
+  return { rows, deleted };
+}
+
+function columnLetter(index) {
+  let letters = "";
+  for (let number = index + 1; number > 0; number = Math.floor((number - 1) / 26)) {
+    letters = String.fromCharCode(65 + (number - 1) % 26) + letters;
+  }
+  return letters;
+}
+
+function markerRequests(register, rows, headerIndex, bidColumn) {
+  if (rows[headerIndex].values.includes(markerHeader)) return [];
+  // Keep the marker outside the 22 columns regenerated by the GeM importer.
+  const column = rows.reduce((width, row) => Math.max(width, row.values.length), 22);
+  const columnCount = register.gridProperties.columnCount;
+  const requests = [];
+  if (column >= columnCount) requests.push({ appendDimension: { sheetId: sheetGid, dimension: "COLUMNS", length: column - columnCount + 1 } });
+
+  const letter = columnLetter(bidColumn);
+  const bids = `$${letter}$${headerIndex + 2}:$${letter}`;
+  // The formula follows the bid number even when the watcher rewrites or sorts the rows.
+  const formulaValue = `={"${markerHeader}";ARRAYFORMULA(IF(${bids}="","",IF(COUNTIF(${quoteTitle(deletedTab)}!$A$2:$A,${bids})>0,"Yes","")))}`;
+  requests.push({ updateCells: {
+    start: { sheetId: sheetGid, rowIndex: headerIndex, columnIndex: column },
+    rows: [{ values: [{ userEnteredValue: { formulaValue } }] }], fields: "userEnteredValue",
+  } });
+  return requests;
+}
+
+const stringRow = values => ({ values: values.map(stringValue => ({ userEnteredValue: { stringValue } })) });
+
+export async function markGoogleTenderDeleted(id) {
+  if (!googleWriteEnabled) throw new Error("Google Sheets writes are disabled.");
+  const { rows, register, ledger, ledgerHeader, deleted, properties, options } = await readRegister();
+  const headerIndex = rows.findIndex(row => row.values.some(value => String(value).trim().toLowerCase() === "bid number"));
+  if (headerIndex < 0) throw new Error('The tender sheet needs a "Bid number" header.');
+  const bidColumn = rows[headerIndex].values.findIndex(value => String(value).trim().toLowerCase() === "bid number");
+  if (!rows.slice(headerIndex + 1).some(row => normalizeBidNumber(row.values[bidColumn]) === id)) return false;
+
+  const requests = [];
+  const ledgerId = ledger?.sheetId ?? Math.max(...properties.map(sheet => sheet.sheetId)) + 1;
+  if (!ledger) requests.push({ addSheet: { properties: { sheetId: ledgerId, title: deletedTab, gridProperties: { rowCount: 100, columnCount: 3, frozenRowCount: 1 } } } });
+  if (!deleted.has(id)) {
+    const entries = ledgerHeader.length ? [] : [stringRow(deletedHeader)];
+    entries.push(stringRow([id, "Yes", new Date().toISOString()]));
+    requests.push({ appendCells: { sheetId: ledgerId, rows: entries, fields: "userEnteredValue" } });
+  }
+  requests.push(...markerRequests(register, rows, headerIndex, bidColumn));
+  if (requests.length) {
+    await googleJson(`${sheetsUrl}:batchUpdate`, {
+      method: "POST", headers: { ...options.headers, "Content-Type": "application/json" }, body: JSON.stringify({ requests }),
+    });
+  }
+  return true;
 }

@@ -22,8 +22,11 @@ function table(rows = []) {
 }
 
 function bidNumber(row) {
-  return text(row.get("Bid number")).toUpperCase();
+  return normalizeBidNumber(row.get("Bid number"));
 }
+
+export const normalizeBidNumber = value => text(value).toUpperCase();
+export const isDeleted = value => ["yes", "true", "delete", "deleted", "1"].includes(headings(value));
 
 function optionalNumber(value) {
   const cleaned = text(value).replace(/(?:₹|^INR\s*|,)/gi, "");
@@ -74,7 +77,7 @@ export function normalizeTenders(rows, sheets = {}) {
   const tenders = new Map();
   for (const row of main) {
     const id = bidNumber(row);
-    if (!id || tenders.has(id)) continue;
+    if (!id || tenders.has(id) || isDeleted(row.get("Deleted in dashboard")) || isDeleted(row.get("Deleted"))) continue;
     const pdf = row.get("Main PDF", "Source PDF");
     const docs = [...(documentLinks.get(id) ?? [])];
     for (const raw of text(row.get("Links found")).split(/\s+/)) {

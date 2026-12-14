@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowDownUp, ArrowUpRight, CalendarClock, CalendarDays, ChevronDown, ChevronLeft,
-  ChevronRight, CircleCheck, Clock3, Database, FileSpreadsheet, FileText, FolderOpen,
-  Gavel, LayoutGrid, ListFilter, RefreshCw, Search, Star, X,
+  ChevronRight, CircleCheck, Clock3, Database, FileSpreadsheet, FileText, FolderArchive, FolderOpen,
+  Gavel, LayoutGrid, ListFilter, RefreshCw, Search, Star, Trash2, X,
 } from "lucide-react";
 import "./styles.css";
 
@@ -16,6 +16,7 @@ const dateFormat = new Intl.DateTimeFormat("en-IN", { timeZone, day: "numeric", 
 const timeFormat = new Intl.DateTimeFormat("en-IN", { timeZone, hour: "numeric", minute: "2-digit", hour12: true });
 const initialFilters = { query: "", status: "", category: "", closesFrom: "", closesTo: "", emd: "", oem: "", state: "", sort: "closing" };
 const statuses = { open: "Open", soon: "Closing soon", closed: "Closed", scheduled: "Scheduled", unknown: "Undated" };
+const views = { all: "All tenders", closed: "Closed tenders", favorites: "Favorites" };
 
 function endTime(value) {
   return value ? Date.parse(value.length === 10 ? `${value}T23:59:59.999+05:30` : value) : null;
@@ -54,15 +55,19 @@ async function api(path, options) {
   return response.json();
 }
 
-function Sidebar({ tab, navigate, favoriteCount, source }) {
+const sourceLabels = { google: "Google Sheets", workbook: "Excel workbook", excel: "Excel snapshot" };
+const sourceDateLabels = { google: "Last fetched", workbook: "Updated", excel: "Imported" };
+
+function Sidebar({ tab, navigate, closedCount, favoriteCount, source }) {
   return <aside className="sidebar">
     <div className="brand"><div className="brand-mark"><Gavel size={22} strokeWidth={2.15} /></div><div><strong>GeM Tenders</strong><small>Procurement workspace</small></div></div>
     <nav aria-label="Dashboard views">
-      <button type="button" className="nav-link" aria-current={tab === "all" ? "page" : undefined} onClick={() => navigate("all")}><LayoutGrid size={19} /> <span>All tenders</span></button>
-      <button type="button" className="nav-link" aria-current={tab === "favorites" ? "page" : undefined} onClick={() => navigate("favorites")}><Star size={19} /> <span>Favorites</span><small>{favoriteCount}</small></button>
+      <button type="button" className="nav-link" aria-current={tab === "all" ? "page" : undefined} onClick={() => navigate("all")}><LayoutGrid size={19} /> <span>{views.all}</span></button>
+      <button type="button" className="nav-link" aria-current={tab === "closed" ? "page" : undefined} onClick={() => navigate("closed")}><FolderArchive size={19} /> <span>{views.closed}</span><small>{closedCount}</small></button>
+      <button type="button" className="nav-link" aria-current={tab === "favorites" ? "page" : undefined} onClick={() => navigate("favorites")}><Star size={19} /> <span>{views.favorites}</span><small>{favoriteCount}</small></button>
     </nav>
     <div className="sidebar-bottom">
-      <div className="source-box"><div className="source-icon"><Database size={17} /></div><div><span>Data source</span><strong>{source?.type === "google" ? "Google Sheets" : source ? "Excel workbook" : "Awaiting data"}</strong></div></div>
+      <div className="source-box"><div className="source-icon"><Database size={17} /></div><div><span>Data source</span><strong>{sourceLabels[source?.type] ?? "Awaiting data"}</strong></div></div>
       <div className="timezone"><Clock3 size={15} /> All times in IST</div>
     </div>
   </aside>;
@@ -74,7 +79,7 @@ function Overview({ tenders, favoriteCount, navigate, changeFilters, now }) {
   const next = tenders.filter(tender => endTime(tender.closes) >= now && tender.closes)
     .sort((a, b) => endTime(a.closes) - endTime(b.closes))[0];
   const cards = [
-    { name: "Total tenders", value: tenders.length, note: "In the register", icon: FileText, tone: "slate", action: () => changeFilters({ ...initialFilters }) },
+    { name: "Total tenders", value: tenders.length, note: "In this view", icon: FileText, tone: "slate", action: () => changeFilters({ ...initialFilters }) },
     { name: "Open for bidding", value: open.length, note: "Accepting bids", icon: CircleCheck, tone: "green", action: () => changeFilters({ ...initialFilters, status: "active" }) },
     { name: "Closing soon", value: soon.length, note: "Within the next 7 days", icon: CalendarClock, tone: "amber", action: () => changeFilters({ ...initialFilters, status: "soon" }) },
     { name: "Favorites", value: favoriteCount, note: "On your team shortlist", icon: Star, tone: "violet", action: () => navigate("favorites") },
@@ -106,7 +111,7 @@ function Select({ label, value, options, onChange, icon: Icon, className = "" })
   </label>;
 }
 
-function FilterBar({ filters, update, reset, tenders }) {
+function FilterBar({ tab, filters, update, reset, tenders }) {
   const [panel, setPanel] = useState(null);
   const datesOpen = panel === "dates";
   const advancedOpen = panel === "advanced";
@@ -115,10 +120,11 @@ function FilterBar({ filters, update, reset, tenders }) {
   const { closesFrom, closesTo } = filters;
   const invalidRange = Boolean(closesFrom && closesTo && closesFrom > closesTo);
   const advancedCount = [filters.emd, filters.oem, filters.state].filter(Boolean).length;
+  const statusOptions = Object.entries(statuses).filter(([status]) => status !== "closed" || tab === "favorites");
   return <div className="filters">
     <div className="filter-row">
       <label className="search"><Search size={19} /><span className="sr-only">Search tenders</span><input type="search" placeholder="Search by item, bid number or buyer" value={filters.query} onChange={event => update("query", event.target.value)} /></label>
-      <Select label="Status" value={filters.status} onChange={value => update("status", value)} options={[["", "All statuses"], ["active", "Open for bidding"], ...Object.entries(statuses)]} />
+      {tab !== "closed" && <Select label="Status" value={filters.status} onChange={value => update("status", value)} options={[["", "All statuses"], ["active", "Open for bidding"], ...statusOptions]} />}
       <Select label="Category" value={filters.category} onChange={value => update("category", value)} options={[["", "All categories"], ...valuesFor("category")]} />
       <button type="button" className={`button filter-toggle ${datesOpen || closesFrom || closesTo ? "pressed" : ""}`} aria-expanded={datesOpen} aria-controls="closing-date-filters" onClick={() => setPanel(datesOpen ? null : "dates")}><CalendarDays size={17} /> <span>Closing date</span></button>
       <button type="button" className={`button filter-toggle ${advancedOpen || advancedCount ? "pressed" : ""}`} aria-expanded={advancedOpen} aria-controls="advanced-filters" onClick={() => setPanel(advancedOpen ? null : "advanced")}><ListFilter size={17} /> <span>Filters{advancedCount ? ` (${advancedCount})` : ""}</span></button>
@@ -152,7 +158,7 @@ function FavoriteButton({ tender, saved, busy, toggle, labeled = false }) {
   </button>;
 }
 
-function TenderTable({ tenders, select, favorites, saving, toggle }) {
+function TenderTable({ tenders, select, favorites, saving, toggle, requestDelete }) {
   return <div className="table-wrap"><table>
     <thead><tr><th scope="col">Tender / bid number</th><th scope="col">Buyer</th><th scope="col">Closing (IST)</th><th scope="col">EMD</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
     <tbody>{tenders.map(tender => <tr key={tender.id}>
@@ -162,18 +168,24 @@ function TenderTable({ tenders, select, favorites, saving, toggle }) {
       <td>{tender.amount !== null ? <strong className="amount">{currency.format(tender.amount)}</strong> : tender.emd === "No" ? "Not required" : tender.emd === "Yes" ? "Required" : "—"}</td>
       <td><Status status={tender.status} /></td>
       <td><div className="row-actions"><FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} />
+        <button type="button" className="icon-button delete-button" title="Delete tender" aria-label={`Delete tender: ${tender.id}`} onClick={() => requestDelete(tender.id)}><Trash2 size={17} /></button>
         <button type="button" className="icon-button row-details" aria-label={`View details: ${tender.id}`} onClick={() => select(tender.id)}><ChevronRight size={19} /></button></div></td>
     </tr>)}</tbody>
   </table></div>;
 }
 
-function TenderDetails({ tender, close, favorites, saving, toggle }) {
+function useModal() {
   const dialog = useRef(null);
   useEffect(() => {
     const element = dialog.current;
     element.showModal();
     return () => { element.close(); };
   }, []);
+  return dialog;
+}
+
+function TenderDetails({ tender, close, favorites, saving, toggle }) {
+  const dialog = useModal();
   const fields = [
     ["Category", tender.category], ["Buyer", tender.buyer], ["Department", tender.department], ["State / ministry", tender.state],
     ["Bid starts (IST)", tender.starts && [displayDate(tender.starts), displayTime(tender.starts)].filter(Boolean).join(" · ")],
@@ -198,6 +210,22 @@ function TenderDetails({ tender, close, favorites, saving, toggle }) {
   </dialog>;
 }
 
+function DeleteTender({ tender, close, confirm, allowed, busy, error }) {
+  const dialog = useModal();
+  return <dialog className="detail-dialog delete-dialog" ref={dialog} aria-labelledby="delete-title" aria-describedby="delete-description"
+    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    <div className="detail-content">
+      <div className="delete-heading"><span className="delete-icon"><Trash2 size={21} /></span><h2 id="delete-title">Delete tender?</h2></div>
+      <p className="delete-tender-name"><strong>{tender.title}</strong><span className="bid-id">{tender.id}</span></p>
+      <p id="delete-description">This marks the bid as deleted in Google Sheets and hides it from the dashboard. The original row stays in the sheet.</p>
+      {!allowed && <p className="notice">Delete requires a live Google Sheets connection with editing enabled.</p>}
+      {error && <p role="alert" className="notice error">{error}</p>}
+      <div className="detail-actions"><button type="button" className="button" disabled={busy} onClick={close}>{allowed ? "Cancel" : "Close"}</button>
+        {allowed && <button type="button" className="button danger" disabled={busy} onClick={confirm}>{busy ? "Marking as deleted…" : "Delete tender"}</button>}</div>
+    </div>
+  </dialog>;
+}
+
 function App() {
   const [tab, setTab] = useState("all");
   const [filters, setFilters] = useState(initialFilters);
@@ -207,6 +235,10 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState(null);
+  const [deletion, setDeletion] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [notice, setNotice] = useState("");
   const [page, setPage] = useState(1);
   const [now, setNow] = useState(Date.now);
   const writeQueue = useRef(Promise.resolve());
@@ -214,6 +246,7 @@ function App() {
   async function refresh(force = false) {
     setLoading(true);
     setError("");
+    setNotice("");
     const updateFavorites = writeQueue.current.then(async () => {
       setFavoriteIds((await api("/api/favorites")).favorites);
     });
@@ -231,9 +264,16 @@ function App() {
 
   useEffect(() => {
     refresh();
-    const interval = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    const nextCheck = (model?.tenders ?? []).reduce((next, tender) => {
+      const closes = endTime(tender.closes);
+      return closes !== null && closes >= now ? Math.min(next, closes + 1) : next;
+    }, now + 60_000);
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(1, nextCheck - Date.now()));
+    return () => clearTimeout(timer);
+  }, [model, now]);
 
   function changeFilters(next) {
     setPage(1);
@@ -242,7 +282,7 @@ function App() {
 
   function navigate(next) {
     if (tab === next) return;
-    changeFilters({ ...initialFilters });
+    changeFilters({ ...initialFilters, sort: next === "closed" ? "latest" : initialFilters.sort });
     setTab(next);
     window.scrollTo(0, 0);
     if (next === "favorites") {
@@ -270,10 +310,35 @@ function App() {
     });
   }
 
+  function requestDelete(id) {
+    setDeleteError("");
+    setDeletion(id);
+  }
+
+  async function confirmDelete() {
+    setDeleting(true);
+    setDeleteError("");
+    setNotice("");
+    try {
+      const { id } = await api("/api/tenders/mark-deleted", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: deletion }),
+      });
+      setModel(previous => ({ ...previous, tenders: previous.tenders.filter(tender => tender.id !== id) }));
+      setDeletion(null);
+      setNotice(`${id} was marked as deleted in Google Sheets.`);
+    } catch (failure) {
+      setDeleteError(failure.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const tenders = useMemo(() => (model?.tenders ?? []).map(tender => ({ ...tender, status: tenderStatus(tender, now) })), [model, now]);
   const favorites = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const currentRows = tenders.filter(tender => tender.status !== "closed");
+  const closedRows = tenders.filter(tender => tender.status === "closed");
   const favoriteRows = tenders.filter(tender => favorites.has(tender.id));
-  const base = tab === "favorites" ? favoriteRows : tenders;
+  const base = { all: currentRows, closed: closedRows, favorites: favoriteRows }[tab];
   const matching = base.filter(tender => {
     const words = filters.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const searchable = [tender.id, tender.title, tender.buyer, tender.department, tender.category, tender.state].join(" ").toLowerCase();
@@ -290,38 +355,43 @@ function App() {
     return (aTime < now) - (bTime < now) || aTime - bTime;
   });
   const selected = tenders.find(tender => tender.id === selection);
+  const toDelete = tenders.find(tender => tender.id === deletion);
   const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const start = (currentPage - 1) * pageSize;
   const visible = matching.slice(start, start + pageSize);
   const isFavorites = tab === "favorites";
-  const title = isFavorites ? "Favorites" : "Tender dashboard";
+  const isClosed = tab === "closed";
+  const title = tab === "all" ? "Tender dashboard" : views[tab];
+  const description = { all: "Browse GeM bids, track deadlines, and shortlist tenders.", closed: "Review bids whose closing deadline has passed.", favorites: "Review the tenders saved to your team shortlist." }[tab];
   const source = model?.source;
-  const sourceHint = source ? `${source.name} · ${source.type === "google" ? "Last fetched" : "Imported"} ${displayDate(source.updatedAt)}` : "";
+  const sourceHint = source ? `${source.name} · ${sourceDateLabels[source.type]} ${displayDate(source.updatedAt)}` : "";
 
   return <div className="app">
-    <Sidebar tab={tab} navigate={navigate} favoriteCount={favoriteRows.length} source={source} />
+    <Sidebar tab={tab} navigate={navigate} closedCount={closedRows.length} favoriteCount={favoriteRows.length} source={source} />
     <div className="workspace">
-      <header className="topbar"><div className="breadcrumb"><span>Workspace</span><ChevronRight size={15} /><strong>{isFavorites ? "Favorites" : "All tenders"}</strong></div>
+      <header className="topbar"><div className="breadcrumb"><span>Workspace</span><ChevronRight size={15} /><strong>{views[tab]}</strong></div>
         {model?.sheetUrl && <a className="button sheet-button" href={model.sheetUrl} target="_blank" rel="noreferrer"><FileSpreadsheet size={17} /> <span>Google Sheet</span></a>}
       </header>
       <main className="main">
-        <div className="page-heading"><div><h1>{title}</h1><p>{isFavorites ? "Review the tenders saved to your team shortlist." : "Browse GeM bids, track deadlines, and shortlist tenders."}</p></div>
-          <button type="button" className="button refresh" onClick={() => refresh(true)} disabled={loading || saving.size > 0}><RefreshCw size={17} className={loading ? "spinning" : ""} /> {loading ? "Refreshing…" : "Refresh data"}</button>
+        <div className="page-heading"><div><h1>{title}</h1><p>{description}</p></div>
+          <button type="button" className="button refresh" onClick={() => refresh(true)} disabled={loading || deleting || saving.size > 0}><RefreshCw size={17} className={loading ? "spinning" : ""} /> {loading ? "Refreshing…" : "Refresh data"}</button>
         </div>
         {error && <p role="alert" className="notice error">{error}</p>}
+        {notice && <p role="status" className="notice success">{notice}</p>}
         {model?.warning && <p role="status" className="notice">{model.warning}</p>}
-        {!isFavorites && <Overview tenders={tenders} favoriteCount={favoriteRows.length} navigate={navigate} changeFilters={changeFilters} now={now} />}
+        {tab === "all" && <Overview tenders={currentRows} favoriteCount={favoriteRows.length} navigate={navigate} changeFilters={changeFilters} now={now} />}
         <section className="register" aria-labelledby="register-title">
-          <div className="register-heading"><div><h2 id="register-title">{isFavorites ? "Saved tenders" : "Tender register"}</h2><span className="result-count">{numbers.format(base.length)}</span></div>
-            <Select label="Sort tenders" className="sort" icon={ArrowDownUp} value={filters.sort} onChange={value => changeFilters({ ...filters, sort: value })} options={[["closing", "Upcoming first"], ["latest", "Latest closing"], ["title", "Item name A–Z"]]} />
+          <div className="register-heading"><div><h2 id="register-title">{isFavorites ? "Saved tenders" : isClosed ? "Past bids" : "Tender register"}</h2><span className="result-count">{numbers.format(base.length)}</span></div>
+            <Select label="Sort tenders" className="sort" icon={ArrowDownUp} value={filters.sort} onChange={value => changeFilters({ ...filters, sort: value })} options={[["closing", isClosed ? "Earliest closing" : "Upcoming first"], ["latest", "Latest closing"], ["title", "Item name A–Z"]]} />
           </div>
-          <FilterBar key={tab} filters={filters} update={(key, value) => changeFilters({ ...filters, [key]: value })} reset={() => changeFilters({ ...initialFilters, sort: filters.sort })} tenders={base} />
-          {visible.length > 0 ? <TenderTable tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} /> : <div className="empty" role="status">
+          <FilterBar key={tab} tab={tab} filters={filters} update={(key, value) => changeFilters({ ...filters, [key]: value })} reset={() => changeFilters({ ...initialFilters, sort: filters.sort })} tenders={base} />
+          {visible.length > 0 ? <TenderTable tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} requestDelete={requestDelete} /> : <div className="empty" role="status">
             {isFavorites && !base.length ? <Star size={24} /> : <FolderOpen size={25} />}
-            <strong>{loading ? "Loading tenders…" : !model ? "Tenders unavailable" : isFavorites && !base.length ? "No favorites yet" : !base.length ? "No tenders available" : "No matching tenders"}</strong>
-            {!loading && <p>{isFavorites && !base.length ? "Star a tender in All tenders to save it here." : base.length ? "Try a different search or clear your filters." : ""}</p>}
+            <strong>{loading ? "Loading tenders…" : !model ? "Tenders unavailable" : isFavorites && !base.length ? "No favorites yet" : !base.length ? isClosed ? "No closed tenders yet" : "No current tenders" : "No matching tenders"}</strong>
+            {!loading && <p>{isFavorites && !base.length ? "Star a tender to save it here." : base.length ? "Try a different search or clear your filters." : ""}</p>}
             {!loading && isFavorites && !base.length && <button type="button" className="button" onClick={() => navigate("all")}>Browse tenders</button>}
+            {!loading && tab === "all" && !base.length && closedRows.length > 0 && <button type="button" className="button" onClick={() => navigate("closed")}>View closed tenders</button>}
           </div>}
           <div className="register-footer"><span aria-live="polite">{matching.length ? `Showing ${numbers.format(start + 1)}–${numbers.format(start + visible.length)} of ${numbers.format(matching.length)} ${matching.length === 1 ? "tender" : "tenders"}` : "0 tenders"}</span>
             {totalPages > 1 && <div className="pagination"><button type="button" className="icon-button" disabled={currentPage === 1} aria-label="Previous page" onClick={() => setPage(currentPage - 1)}><ChevronLeft size={18} /></button><span>{currentPage} / {totalPages}</span><button type="button" className="icon-button" disabled={currentPage === totalPages} aria-label="Next page" onClick={() => setPage(currentPage + 1)}><ChevronRight size={18} /></button></div>}
@@ -331,6 +401,7 @@ function App() {
       </main>
     </div>
     {selected && <TenderDetails tender={selected} close={() => setSelection(null)} favorites={favorites} saving={saving} toggle={toggle} />}
+    {toDelete && <DeleteTender tender={toDelete} close={() => setDeletion(null)} confirm={confirmDelete} allowed={Boolean(model?.canDelete) && !loading} busy={deleting} error={deleteError} />}
   </div>;
 }
 

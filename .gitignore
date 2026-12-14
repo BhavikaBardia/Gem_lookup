@@ -1,9 +1,0 @@
-.DS_Store
-__pycache__/
-.*.gem-state/
-Tender Inbox/
-GeM Tenders.xlsx
-dashboard/node_modules/
-dashboard/dist/
-dashboard/data/
-dashboard/.env

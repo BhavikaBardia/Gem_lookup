@@ -1,15 +1,17 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { googleEnabled, readGoogleSheet, sheetUrl } from "./google.mjs";
-import { normalizeTenders } from "./tenders.mjs";
+import { googleEnabled, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
+import { localTenderSource } from "./local-data.mjs";
+import { normalizeBidNumber, normalizeTenders } from "./tenders.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dataDir = resolve(process.env.DATA_DIR || join(root, "data"));
-const snapshotPath = join(dataDir, "tenders.json");
 const favoritesPath = join(dataDir, "favorites.json");
+const deletedPath = join(dataDir, "deleted-tenders.json");
+const readLocalTenders = localTenderSource(root, dataDir, process.env.GEM_WORKBOOK_PATH);
 const dist = resolve(root, "dist");
 const dev = process.argv.includes("--dev");
 const port = Number(process.env.PORT || 4173);
@@ -22,50 +24,78 @@ const vite = dev ? await (await import("vite")).createServer({
   root,
   appType: "spa",
   esbuild: { jsx: "automatic" },
-  server: { middlewareMode: true, hmr: false },
+  server: {
+    middlewareMode: true,
+    hmr: false,
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/*.{xlsx,xls}", "**/data/**"] },
+  },
 }) : null;
 
 let liveCache;
 let liveRefresh;
-let snapshotCache;
 let favoriteWrites = Promise.resolve();
+let googleQueue = Promise.resolve();
+let deletedCache;
 
-async function snapshot() {
-  const file = await stat(snapshotPath);
-  if (snapshotCache?.mtime === file.mtimeMs) return snapshotCache.payload;
-  const { name, sheet, sheets } = JSON.parse(await readFile(snapshotPath, "utf8"));
-  const payload = { tenders: normalizeTenders(sheets[sheet], sheets), source: { type: "excel", name, updatedAt: file.mtime.toISOString() } };
-  snapshotCache = { mtime: file.mtimeMs, payload };
-  return payload;
+function queueGoogle(task) {
+  const result = googleQueue.then(task);
+  googleQueue = result.catch(() => {});
+  return result;
+}
+
+async function readDeletedCache() {
+  if (deletedCache) return deletedCache;
+  try {
+    const stored = JSON.parse(await readFile(deletedPath, "utf8"));
+    deletedCache ??= new Set(stored.sheetUrl === sheetUrl && Array.isArray(stored.ids) ? stored.ids : []);
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("GeM deletion cache could not be read:", error.message);
+    deletedCache ??= new Set();
+  }
+  return deletedCache;
+}
+
+async function saveDeletedCache(deleted) {
+  const previous = await readDeletedCache();
+  deletedCache = deleted;
+  if (previous.size === deleted.size && [...previous].every(id => deleted.has(id))) return;
+  try {
+    await mkdir(dataDir, { recursive: true });
+    const temporary = `${deletedPath}.tmp`;
+    await writeFile(temporary, JSON.stringify({ sheetUrl, ids: [...deleted] }), { mode: 0o600 });
+    await rename(temporary, deletedPath);
+  } catch (error) {
+    console.error("GeM deletion cache could not be saved:", error.message);
+  }
+}
+
+async function localTenders() {
+  const [local, deleted] = await Promise.all([readLocalTenders(), readDeletedCache()]);
+  return { ...local, tenders: local.tenders.filter(row => !deleted.has(row.id)) };
 }
 
 async function tenders(force) {
   if (googleEnabled) {
     if (!force && liveCache && Date.now() - Date.parse(liveCache.source.updatedAt) < 60_000) return liveCache;
     try {
-      liveRefresh ??= readGoogleSheet().then(rows => {
-        liveCache = { tenders: normalizeTenders(rows), source: { type: "google", name: "Google Sheets", updatedAt: new Date().toISOString() } };
+      liveRefresh ??= queueGoogle(async () => {
+        const { rows, deleted } = await readGoogleSheet();
+        const visible = normalizeTenders(rows).filter(row => !deleted.has(row.id));
+        await saveDeletedCache(deleted);
+        liveCache = { tenders: visible, source: { type: "google", name: "Google Sheets", updatedAt: new Date().toISOString() }, canDelete: googleWriteEnabled };
         return liveCache;
       }).finally(() => { liveRefresh = undefined; });
       return await liveRefresh;
     } catch (error) {
       console.error("GeM Google Sheets refresh failed:", error.message);
       const warning = "Google Sheets is unavailable. Showing the last available data.";
-      if (liveCache) return { ...liveCache, warning };
-      const local = await snapshot().catch(error => {
-        if (error.code !== "ENOENT") throw error;
-        return null;
-      });
-      if (local) return { ...local, warning };
+      if (liveCache) return { ...liveCache, warning, canDelete: false };
+      const local = await localTenders();
+      if (local.source) return { ...local, warning: [warning, local.warning].filter(Boolean).join(" ") };
       return { tenders: [], source: null, warning: "Google Sheets is unavailable. Check the service account's access and try again." };
     }
   }
-  try {
-    return await snapshot();
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return { tenders: [], source: null, warning: "No workbook has been imported. Follow the dashboard setup guide to load your tenders." };
-  }
+  return localTenders();
 }
 
 async function favorites() {
@@ -98,24 +128,55 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function favoriteRequest(req, res) {
+async function readJson(req, res) {
   if (!/^application\/json\b/i.test(req.headers["content-type"] || "") || req.headers["sec-fetch-site"] === "cross-site") {
-    return json(res, 415, { error: "Send a same-site JSON request." });
+    json(res, 415, { error: "Send a same-site JSON request." });
+    return;
   }
   let body = "";
   req.setEncoding("utf8");
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 1024) return json(res, 413, { error: "Request is too large." });
+    if (body.length > 1024) {
+      json(res, 413, { error: "Request is too large." });
+      return;
+    }
   }
-  let change;
-  try { change = JSON.parse(body); } catch { return json(res, 400, { error: "Invalid JSON." }); }
+  try { return JSON.parse(body); } catch { json(res, 400, { error: "Invalid JSON." }); }
+}
+
+async function favoriteRequest(req, res) {
+  const change = await readJson(req, res);
+  if (res.writableEnded) return;
   if (typeof change?.id !== "string" || typeof change.saved !== "boolean") {
     return json(res, 400, { error: "Choose a tender and favorite state." });
   }
   const available = await tenders(false);
   if (!available.tenders.some(row => row.id === change.id)) return json(res, 404, { error: "Tender could not be found." });
   return json(res, 200, { favorites: await setFavorite(change.id, change.saved) });
+}
+
+async function deleteRequest(req, res) {
+  const change = await readJson(req, res);
+  if (res.writableEnded) return;
+  const id = typeof change?.id === "string" && normalizeBidNumber(change.id);
+  if (!id || id.length > 80) return json(res, 400, { error: "Choose a tender to delete." });
+  if (!googleWriteEnabled) return json(res, 409, { error: "Enable Google Sheets editing before deleting tenders." });
+
+  try {
+    const marked = await queueGoogle(async () => {
+      if (!await markGoogleTenderDeleted(id)) return false;
+      await saveDeletedCache(new Set(await readDeletedCache()).add(id));
+      if (liveCache) liveCache = { ...liveCache, tenders: liveCache.tenders.filter(row => row.id !== id) };
+      return true;
+    });
+    if (!marked) return json(res, 404, { error: "This bid number could not be found in Google Sheets." });
+    return json(res, 200, { id });
+  } catch (error) {
+    console.error("GeM Google Sheets deletion failed:", error.message);
+    if ([401, 403].includes(error.status)) return json(res, 403, { error: "Google Sheets denied the update. Check that the service account has Editor access." });
+    return json(res, 502, { error: "Could not confirm the deletion mark in Google Sheets. Refresh data before trying again." });
+  }
 }
 
 async function serve(req, res) {
@@ -132,6 +193,7 @@ async function serve(req, res) {
   if (url.pathname === "/api/tenders" && req.method === "GET") {
     return json(res, 200, { ...(await tenders(url.searchParams.has("refresh"))), sheetUrl });
   }
+  if (url.pathname === "/api/tenders/mark-deleted" && req.method === "POST") return deleteRequest(req, res);
   if (url.pathname === "/api/favorites" && req.method === "GET") return json(res, 200, { favorites: await favorites() });
   if (url.pathname === "/api/favorites" && req.method === "PATCH") return favoriteRequest(req, res);
   if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "Endpoint could not be found." });
