@@ -48,11 +48,14 @@ function tenderStatus(tender, now) {
 
 async function api(path, options) {
   const response = await fetch(path, options);
+  if (!response.headers.get("Content-Type")?.includes("application/json")) {
+    throw new Error("The dashboard API is unavailable. Deploy and start the Node server to load tenders.");
+  }
+  const body = await response.json();
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
     throw new Error(body?.error || "Could not connect to the dashboard.");
   }
-  return response.json();
+  return body;
 }
 
 const sourceLabels = { google: "Google Sheets", workbook: "Excel workbook", excel: "Excel snapshot" };
@@ -201,9 +204,11 @@ function TenderDetails({ tender, close, favorites, saving, toggle }) {
       <h2 id="detail-title">{tender.title}</h2><Status status={tender.status} />
       <dl className="detail-fields">{fields.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {tender.review && <div className="review"><strong>Review notes</strong><p>{tender.review}</p></div>}
-      {tender.documents.length > 0 && <div className="supporting"><strong>Supporting documents</strong>
-        {tender.documents.map(document => <a key={document.url} href={document.url} target="_blank" rel="noreferrer">{document.label} <ArrowUpRight size={14} /></a>)}
-      </div>}
+      <div className="specifications"><strong>Specification documents</strong>
+        {tender.specifications?.length ? tender.specifications.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer">
+          {/\/showcatalogue\//i.test(url) ? "Open GeM category specification" : tender.specifications.length === 1 ? "Open specification document" : `Open specification document ${index + 1}`} <ArrowUpRight size={14} />
+        </a>) : <p>Specification link unavailable for this bid.</p>}
+      </div>
       <div className="detail-actions"><FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} labeled />
         {tender.pdf && <a className="button primary" href={tender.pdf} target="_blank" rel="noreferrer"><FileText size={17} /> Open bid PDF</a>}</div>
     </div>

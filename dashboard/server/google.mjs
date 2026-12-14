@@ -1,11 +1,12 @@
 import { sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { appsScriptEnabled, callAppsScript } from "./apps-script.mjs";
 import { isDeleted, normalizeBidNumber } from "./tenders.mjs";
 
 export const sheetId = process.env.GOOGLE_SHEET_ID || "1Q1tYUHIaeKAd5ZLGbjxaYyp2vtqw2uTONwXGtDDsjTY";
 export const sheetGid = Number(process.env.GOOGLE_SHEET_GID ?? 279476442);
 export const sheetUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit#gid=${sheetGid}`;
-export const googleEnabled = Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+export const googleEnabled = appsScriptEnabled || Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
 export const googleWriteEnabled = googleEnabled && process.env.GOOGLE_SHEETS_WRITE === "1";
 
 const tokenUrl = "https://oauth2.googleapis.com/token";
@@ -17,15 +18,33 @@ let token;
 
 async function googleJson(url, options) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(8_000) });
-  if (!response.ok) throw Object.assign(new Error(`Google returned HTTP ${response.status}`), { status: response.status });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    const reason = result?.error?.details?.find(detail => detail.reason === "SERVICE_DISABLED")?.reason;
+    throw Object.assign(new Error(`Google returned HTTP ${response.status}`), { status: response.status, reason });
+  }
   return response.json();
+}
+
+export function googleLoadWarning(error) {
+  if (error.code === "APPS_SCRIPT") return error.message;
+  if (error.reason === "SERVICE_DISABLED") return "Enable the Google Sheets API in the service account’s Google Cloud project.";
+  if (error.code === "GOOGLE_CREDENTIALS" || [400, 401].includes(error.status)) return "Check the Google service account credentials in the Node server environment.";
+  if (error.status === 403) return "Share the Google Sheet with the service account email and grant Viewer or Editor access.";
+  if (error.status === 404 || error.code === "GOOGLE_TAB") return "Check the spreadsheet ID, tab ID, and service account access.";
+  return "Google Sheets could not be reached. Try refreshing again.";
 }
 
 async function accessToken() {
   if (token?.expiresAt > Date.now() + 60_000) return token.value;
-  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || await readFile(process.env.GOOGLE_APPLICATION_CREDENTIALS, "utf8");
-  const account = JSON.parse(raw);
-  if (!account.client_email || !account.private_key) throw new Error("Invalid Google service account configuration");
+  let account;
+  try {
+    const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || await readFile(process.env.GOOGLE_APPLICATION_CREDENTIALS, "utf8");
+    account = JSON.parse(raw);
+    if (!account?.client_email || !account?.private_key) throw new Error();
+  } catch {
+    throw Object.assign(new Error("Invalid Google service account configuration"), { code: "GOOGLE_CREDENTIALS" });
+  }
   const now = Math.floor(Date.now() / 1000);
   const encode = object => Buffer.from(JSON.stringify(object)).toString("base64url");
   const header = encode({ alg: "RS256", typ: "JWT" });
@@ -37,7 +56,12 @@ async function accessToken() {
     exp: now + 3600,
   });
   const assertion = `${header}.${claims}`;
-  const signature = sign("RSA-SHA256", Buffer.from(assertion), account.private_key).toString("base64url");
+  let signature;
+  try {
+    signature = sign("RSA-SHA256", Buffer.from(assertion), account.private_key).toString("base64url");
+  } catch {
+    throw Object.assign(new Error("Invalid Google service account private key"), { code: "GOOGLE_CREDENTIALS" });
+  }
   const result = await googleJson(tokenUrl, {
     method: "POST",
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${assertion}.${signature}` }),
@@ -73,7 +97,7 @@ async function readRegister() {
   const metadata = await googleJson(url, options);
   const properties = (metadata.sheets ?? []).map(sheet => sheet.properties);
   const register = properties.find(sheet => sheet.sheetId === sheetGid);
-  if (!register) throw new Error("The configured Google tab could not be found");
+  if (!register) throw Object.assign(new Error("The configured Google tab could not be found"), { code: "GOOGLE_TAB" });
   const ledger = properties.find(sheet => sheet.title === deletedTab);
 
   url.searchParams.append("ranges", quoteTitle(register.title));
@@ -92,6 +116,11 @@ async function readRegister() {
 }
 
 export async function readGoogleSheet() {
+  if (appsScriptEnabled) {
+    const result = await callAppsScript("read", sheetId, sheetGid);
+    if (!Array.isArray(result.rows) || !Array.isArray(result.deleted)) throw new Error("Apps Script returned an invalid tender register.");
+    return { rows: result.rows, deleted: new Set(result.deleted.map(normalizeBidNumber)) };
+  }
   const { rows, deleted } = await readRegister();
   return { rows, deleted };
 }
@@ -106,8 +135,8 @@ function columnLetter(index) {
 
 function markerRequests(register, rows, headerIndex, bidColumn) {
   if (rows[headerIndex].values.includes(markerHeader)) return [];
-  // Keep the marker outside the 22 columns regenerated by the GeM importer.
-  const column = rows.reduce((width, row) => Math.max(width, row.values.length), 22);
+  // Keep the marker outside the columns regenerated by the GeM importer.
+  const column = rows.reduce((width, row) => Math.max(width, row.values.length), 23);
   const columnCount = register.gridProperties.columnCount;
   const requests = [];
   if (column >= columnCount) requests.push({ appendDimension: { sheetId: sheetGid, dimension: "COLUMNS", length: column - columnCount + 1 } });
@@ -127,6 +156,7 @@ const stringRow = values => ({ values: values.map(stringValue => ({ userEnteredV
 
 export async function markGoogleTenderDeleted(id) {
   if (!googleWriteEnabled) throw new Error("Google Sheets writes are disabled.");
+  if (appsScriptEnabled) return (await callAppsScript("delete", sheetId, sheetGid, id)).ok === true;
   const { rows, register, ledger, ledgerHeader, deleted, properties, options } = await readRegister();
   const headerIndex = rows.findIndex(row => row.values.some(value => String(value).trim().toLowerCase() === "bid number"));
   if (headerIndex < 0) throw new Error('The tender sheet needs a "Bid number" header.');

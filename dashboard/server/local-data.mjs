@@ -71,6 +71,6 @@ export function localTenderSource(root, dataDir, workbookSetting) {
     }
     const fallback = await snapshot(saved);
     if (fallback) return { ...fallback, warning };
-    return { tenders: [], source: null, warning: warning ?? "No workbook found. Add a GeM workbook as data/tenders.xlsx or set GEM_WORKBOOK_PATH." };
+    return { tenders: [], source: null, warning: warning ?? "No tender source is configured on this server. Connect Google Sheets or supply data/tenders.xlsx." };
   };
 }

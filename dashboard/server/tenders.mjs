@@ -2,6 +2,9 @@ const excelEpoch = Date.UTC(1899, 11, 30);
 const day = 86_400_000;
 const headings = value => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const text = value => String(value ?? "").trim();
+const specificationColumns = ["Specification document", "Specification documents", "Buyer specification document", "Technical specification document"];
+const specificationLabel = /\b(?:buyer|technical|gem category)\s+specifications?\b|\bspecification\s+documents?\b/i;
+const specificationPath = /\/(?:specificationdocument|orderitem\/boqdocument|bidding\/bid\/showcatalogue)(?:\/|$)/i;
 
 function table(rows = []) {
   const headerIndex = rows.findIndex(row => row.values.some(value => headings(value) === "bidnumber"));
@@ -46,6 +49,15 @@ function link(value) {
   }
 }
 
+export function specificationUrls(...values) {
+  const urls = values.flatMap(value => text(value).match(/https?:\/\/[^\s<>"\u200b]+/gi) ?? []);
+  return [...new Set(urls.map(value => link(value.replace(/[.,;:)\]]+$/, ""))).filter(Boolean))];
+}
+
+function isSpecificationUrl(url) {
+  return specificationPath.test(new URL(url).pathname);
+}
+
 export function bidDate(value) {
   if (typeof value === "number" && value > 0 && value < 2_958_465) {
     const iso = new Date(excelEpoch + Math.round(value * 86_400) * 1000).toISOString();
@@ -65,25 +77,25 @@ export function normalizeTenders(rows, sheets = {}) {
   const main = table(rows);
   if (!main) throw new Error('The tender sheet needs a "Bid number" header.');
   const bidDetails = new Map((table(sheets["Bid Details"]) ?? []).map(row => [bidNumber(row), row]));
-  const documentLinks = new Map();
+  const specificationLinks = new Map();
   for (const row of table(sheets.Documents) ?? []) {
     const url = link(row.link("Link") ?? row.get("Link"));
-    if (!url) continue;
+    if (!url || (!isSpecificationUrl(url) && !specificationLabel.test(text(row.get("Document / reference"))))) continue;
     const id = bidNumber(row);
-    const documents = documentLinks.get(id) ?? [];
-    documents.push({ label: text(row.get("Document / reference")) || "Supporting document", url });
-    documentLinks.set(id, documents);
+    const urls = specificationLinks.get(id) ?? [];
+    urls.push(url);
+    specificationLinks.set(id, urls);
   }
   const tenders = new Map();
   for (const row of main) {
     const id = bidNumber(row);
     if (!id || tenders.has(id) || isDeleted(row.get("Deleted in dashboard")) || isDeleted(row.get("Deleted"))) continue;
     const pdf = row.get("Main PDF", "Source PDF");
-    const docs = [...(documentLinks.get(id) ?? [])];
-    for (const raw of text(row.get("Links found")).split(/\s+/)) {
-      const url = link(raw);
-      if (url) docs.push({ label: new URL(url).hostname, url });
-    }
+    const specifications = specificationUrls(
+      ...specificationColumns.flatMap(column => [row.link(column), row.get(column)]),
+      ...(specificationLinks.get(id) ?? []),
+      ...specificationUrls(row.get("Links found")).filter(isSpecificationUrl),
+    );
     const detail = bidDetails.get(id);
     tenders.set(id, {
       id,
@@ -104,7 +116,7 @@ export function normalizeTenders(rows, sheets = {}) {
       closes: bidDate(row.get("Closing (IST)", "Closes (IST)")),
       review: text(row.get("Review", "Review notes")),
       pdf: link(row.link("Main PDF", "Source PDF") ?? pdf),
-      documents: [...new Map(docs.map(doc => [doc.url, doc])).values()],
+      specifications,
     });
   }
   return [...tenders.values()];

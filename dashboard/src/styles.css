@@ -163,9 +163,10 @@ td small { display: block; margin-top: 4px; font-size: .75rem; color: var(--mute
 .detail-fields dd { margin: 0; font-size: .87rem; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-line; }
 .review { background: #fff7e3; color: #694c19; border-radius: 8px; padding: 12px; font-size: .88rem; }
 .review p { margin-top: 5px; line-height: 1.5; white-space: pre-line; }
-.supporting { display: grid; gap: 7px; margin-top: 15px; font-size: .88rem; }
-.supporting a { color: #1d6e51; display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
-.supporting a:hover { text-decoration: underline; }
+.specifications { display: grid; gap: 7px; margin-top: 15px; font-size: .88rem; }
+.specifications a { color: #1d6e51; display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+.specifications a:hover { text-decoration: underline; }
+.specifications p { color: var(--muted); }
 .detail-actions { margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .delete-dialog { max-width: 480px; }
 .delete-heading { display: flex; align-items: center; gap: 10px; }

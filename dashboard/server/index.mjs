@@ -3,14 +3,15 @@ import { createServer } from "node:http";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { googleEnabled, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
+import { googleEnabled, googleLoadWarning, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
 import { localTenderSource } from "./local-data.mjs";
-import { normalizeBidNumber, normalizeTenders } from "./tenders.mjs";
+import { normalizeBidNumber, normalizeTenders, specificationUrls } from "./tenders.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dataDir = resolve(process.env.DATA_DIR || join(root, "data"));
 const favoritesPath = join(dataDir, "favorites.json");
 const deletedPath = join(dataDir, "deleted-tenders.json");
+const specificationsPath = join(dataDir, "specification-links.json");
 const readLocalTenders = localTenderSource(root, dataDir, process.env.GEM_WORKBOOK_PATH);
 const dist = resolve(root, "dist");
 const dev = process.argv.includes("--dev");
@@ -74,6 +75,21 @@ async function localTenders() {
   return { ...local, tenders: local.tenders.filter(row => !deleted.has(row.id)) };
 }
 
+async function withSpecificationLinks(payload) {
+  if (payload.tenders.every(row => row.specifications.length)) return payload;
+  try {
+    const links = JSON.parse(await readFile(specificationsPath, "utf8"));
+    return { ...payload, tenders: payload.tenders.map(row => {
+      const saved = links?.[row.id];
+      if (row.specifications.length || !Array.isArray(saved)) return row;
+      return { ...row, specifications: specificationUrls(...saved) };
+    }) };
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("GeM specification links could not be read:", error.code || error.name);
+    return payload;
+  }
+}
+
 async function tenders(force) {
   if (googleEnabled) {
     if (!force && liveCache && Date.now() - Date.parse(liveCache.source.updatedAt) < 60_000) return liveCache;
@@ -88,11 +104,11 @@ async function tenders(force) {
       return await liveRefresh;
     } catch (error) {
       console.error("GeM Google Sheets refresh failed:", error.message);
-      const warning = "Google Sheets is unavailable. Showing the last available data.";
-      if (liveCache) return { ...liveCache, warning, canDelete: false };
+      const warning = googleLoadWarning(error);
+      if (liveCache) return { ...liveCache, warning: `${warning} Showing the last available data.`, canDelete: false };
       const local = await localTenders();
-      if (local.source) return { ...local, warning: [warning, local.warning].filter(Boolean).join(" ") };
-      return { tenders: [], source: null, warning: "Google Sheets is unavailable. Check the service account's access and try again." };
+      if (local.source) return { ...local, warning: [warning, "Showing the local Excel data.", local.warning].filter(Boolean).join(" ") };
+      return { tenders: [], source: null, warning };
     }
   }
   return localTenders();
@@ -174,6 +190,7 @@ async function deleteRequest(req, res) {
     return json(res, 200, { id });
   } catch (error) {
     console.error("GeM Google Sheets deletion failed:", error.message);
+    if (error.code === "APPS_SCRIPT" && error.reason) return json(res, 502, { error: error.message });
     if ([401, 403].includes(error.status)) return json(res, 403, { error: "Google Sheets denied the update. Check that the service account has Editor access." });
     return json(res, 502, { error: "Could not confirm the deletion mark in Google Sheets. Refresh data before trying again." });
   }
@@ -191,7 +208,8 @@ async function serve(req, res) {
   }
   const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/api/tenders" && req.method === "GET") {
-    return json(res, 200, { ...(await tenders(url.searchParams.has("refresh"))), sheetUrl });
+    const payload = await withSpecificationLinks(await tenders(url.searchParams.has("refresh")));
+    return json(res, 200, { ...payload, sheetUrl });
   }
   if (url.pathname === "/api/tenders/mark-deleted" && req.method === "POST") return deleteRequest(req, res);
   if (url.pathname === "/api/favorites" && req.method === "GET") return json(res, 200, { favorites: await favorites() });
