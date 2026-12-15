@@ -4,6 +4,8 @@ Browse the GeM register, filter by closing date (IST), bid status, category, sta
 
 The **All tenders** tab shows current, scheduled, and undated bids. Once a bid reaches its closing deadline in IST, it appears under **Closed tenders**. A closed bid can still be reviewed in **Favorites** if it was starred.
 
+Tender cards show a recognized city or district from the delivery address, or the state when only the PIN code gives a reliable match. The bundled lookup uses district and head-office names and PIN codes associated with a single state or union territory. It is derived from the Department of Posts' [All India Pincode Directory](https://www.data.gov.in/resource/all-india-pincode-directory-till-last-month) under the Government Open Data Licence – India using this [CSV snapshot](https://github.com/dropdevrahul/pincodes-india/blob/main/pincode.csv). Address matching runs locally in the browser.
+
 Tender details show buyer specification documents and GeM category specification links. The dashboard reads URLs from the **Specification document** field, labelled links in the Excel **Documents** tab, or recognised GeM links in **Links found**. If the register lacks a link, `specification-links.json` in `DATA_DIR` can supply it as an array of URLs keyed by bid number.
 
 ## Run locally

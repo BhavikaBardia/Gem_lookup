@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowDownUp, ArrowUpRight, CalendarClock, CalendarDays, ChevronDown, ChevronLeft,
-  ChevronRight, CircleCheck, Clock3, Database, FileSpreadsheet, FileText, FolderArchive, FolderOpen,
-  Gavel, LayoutGrid, ListFilter, RefreshCw, Search, Star, Trash2, X,
+  ArrowDownUp, ArrowRight, ArrowUpRight, CalendarClock, CalendarDays, ChevronDown, ChevronLeft,
+  ChevronRight, CircleCheck, Clock3, Copy, Database, FileSpreadsheet, FileText, FolderArchive, FolderOpen,
+  Gavel, Landmark, LayoutGrid, ListFilter, MapPin, Package, RefreshCw, Search, ShieldCheck, Star, Trash2, X,
 } from "lucide-react";
+import { tenderLocation } from "./tender-location.js";
 import "./styles.css";
 
 const timeZone = "Asia/Kolkata";
+const istOffset = 330 * 60_000;
 const day = 86_400_000;
 const pageSize = 12;
 const numbers = new Intl.NumberFormat("en-IN");
@@ -20,6 +22,15 @@ const views = { all: "All tenders", closed: "Closed tenders", favorites: "Favori
 
 function endTime(value) {
   return value ? Date.parse(value.length === 10 ? `${value}T23:59:59.999+05:30` : value) : null;
+}
+
+function istCalendarDay(timestamp) {
+  return Math.floor((timestamp + istOffset) / day);
+}
+
+function closingDays(closes, now) {
+  if (!Number.isFinite(closes) || closes < now) return null;
+  return istCalendarDay(closes) - istCalendarDay(now);
 }
 
 function matchesClosingDate(value, from, to) {
@@ -38,8 +49,7 @@ function displayTime(value) {
   return value?.length > 10 ? `${timeFormat.format(new Date(value)).toUpperCase()} IST` : null;
 }
 
-function tenderStatus(tender, now) {
-  const closes = endTime(tender.closes);
+function tenderStatus(tender, closes, now) {
   if (closes !== null && closes < now) return "closed";
   if (tender.starts && Date.parse(tender.starts.length === 10 ? `${tender.starts}T00:00:00+05:30` : tender.starts) > now) return "scheduled";
   if (closes === null) return "unknown";
@@ -82,10 +92,10 @@ function Overview({ tenders, favoriteCount, navigate, changeFilters, now }) {
   const next = tenders.filter(tender => endTime(tender.closes) >= now && tender.closes)
     .sort((a, b) => endTime(a.closes) - endTime(b.closes))[0];
   const cards = [
-    { name: "Total tenders", value: tenders.length, note: "In this view", icon: FileText, tone: "slate", action: () => changeFilters({ ...initialFilters }) },
-    { name: "Open for bidding", value: open.length, note: "Accepting bids", icon: CircleCheck, tone: "green", action: () => changeFilters({ ...initialFilters, status: "active" }) },
-    { name: "Closing soon", value: soon.length, note: "Within the next 7 days", icon: CalendarClock, tone: "amber", action: () => changeFilters({ ...initialFilters, status: "soon" }) },
-    { name: "Favorites", value: favoriteCount, note: "On your team shortlist", icon: Star, tone: "violet", action: () => navigate("favorites") },
+    { name: "Total tenders", value: tenders.length, note: "In this view", icon: FileText, action: () => changeFilters({ ...initialFilters }) },
+    { name: "Open for bidding", value: open.length, note: "Accepting bids", icon: CircleCheck, action: () => changeFilters({ ...initialFilters, status: "active" }) },
+    { name: "Closing soon", value: soon.length, note: "Within the next 7 days", icon: CalendarClock, action: () => changeFilters({ ...initialFilters, status: "soon" }) },
+    { name: "Favorites", value: favoriteCount, note: "On your team shortlist", icon: Star, action: () => navigate("favorites") },
   ];
   return <>
     <section className="deadline" aria-label="Upcoming deadline">
@@ -96,8 +106,8 @@ function Overview({ tenders, favoriteCount, navigate, changeFilters, now }) {
       <div className="deadline-rings" aria-hidden="true"><i /><i /><i /><i /></div>
     </section>
     <section className="stats" aria-label="Tender summary">
-      {cards.map(({ name, value, note, icon: Icon, tone, action }) => <button type="button" key={name} className="stat" onClick={action}>
-        <span className={`stat-icon ${tone}`}><Icon size={19} /></span><ArrowUpRight size={15} className="stat-arrow" />
+      {cards.map(({ name, value, note, icon: Icon, action }) => <button type="button" key={name} className="stat" onClick={action}>
+        <span className="stat-icon"><Icon size={19} /></span><ArrowUpRight size={15} className="stat-arrow" />
         <span className="stat-label">{name}</span><strong>{numbers.format(value)}</strong><span className="stat-note">{note}</span>
       </button>)}
     </section>
@@ -118,7 +128,8 @@ function FilterBar({ tab, filters, update, reset, tenders }) {
   const [panel, setPanel] = useState(null);
   const datesOpen = panel === "dates";
   const advancedOpen = panel === "advanced";
-  const valuesFor = key => [...new Set(tenders.map(tender => tender[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map(value => [value, value]);
+  const valuesFor = key => [...new Set(tenders.flatMap(tender => key === "state" ? tender.location.filterValues : [tender[key]]).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b)).map(value => [value, value]);
   const hasFilters = Object.entries(filters).some(([key, value]) => key !== "sort" && value);
   const { closesFrom, closesTo } = filters;
   const invalidRange = Boolean(closesFrom && closesTo && closesFrom > closesTo);
@@ -153,6 +164,31 @@ function Status({ status }) {
   return <span className={`status ${status}`}><span />{statuses[status]}</span>;
 }
 
+function ClosingCountdown({ days }) {
+  if (days === null) return null;
+  return <span className={`closing-countdown${days < 3 ? " urgent" : ""}`}>
+    <span aria-hidden="true" />{days === 0 ? "Closes today" : `${numbers.format(days)} ${days === 1 ? "day" : "days"} left`}
+  </span>;
+}
+
+function BidReference({ id }) {
+  const [copyMessage, setCopyMessage] = useState("");
+
+  async function copyBidNumber() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopyMessage("Copied");
+    } catch {
+      setCopyMessage("Select the bid number to copy it.");
+    }
+  }
+
+  return <div className="bid-reference"><span className="bid-id">{id}</span>
+    <button type="button" className="icon-button" aria-label={`Copy bid number: ${id}`} title="Copy bid number" onClick={copyBidNumber}><Copy size={16} aria-hidden="true" /></button>
+    <span className="copy-message" role="status">{copyMessage}</span>
+  </div>;
+}
+
 function FavoriteButton({ tender, saved, busy, toggle, labeled = false }) {
   const label = `${saved ? "Remove from" : "Add to"} favorites`;
   return <button type="button" className={`${labeled ? "button" : "icon-button"} favorite-button ${saved ? "saved" : ""}`}
@@ -161,20 +197,36 @@ function FavoriteButton({ tender, saved, busy, toggle, labeled = false }) {
   </button>;
 }
 
-function TenderTable({ tenders, select, favorites, saving, toggle, requestDelete }) {
-  return <div className="table-wrap"><table>
-    <thead><tr><th scope="col">Tender / bid number</th><th scope="col">Buyer</th><th scope="col">Closing (IST)</th><th scope="col">EMD</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
-    <tbody>{tenders.map(tender => <tr key={tender.id}>
-      <th scope="row"><button type="button" className="tender-name" onClick={() => select(tender.id)}>{tender.title}</button><span className="bid-id">{tender.id}</span></th>
-      <td className="buyer-cell">{tender.buyer || "—"}{tender.state && <small>{tender.state}</small>}</td>
-      <td className="date-cell"><strong>{displayDate(tender.closes)}</strong>{displayTime(tender.closes) && <small>{displayTime(tender.closes)}</small>}</td>
-      <td>{tender.amount !== null ? <strong className="amount">{currency.format(tender.amount)}</strong> : tender.emd === "No" ? "Not required" : tender.emd === "Yes" ? "Required" : "—"}</td>
-      <td><Status status={tender.status} /></td>
-      <td><div className="row-actions"><FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} />
-        <button type="button" className="icon-button delete-button" title="Delete tender" aria-label={`Delete tender: ${tender.id}`} onClick={() => requestDelete(tender.id)}><Trash2 size={17} /></button>
-        <button type="button" className="icon-button row-details" aria-label={`View details: ${tender.id}`} onClick={() => select(tender.id)}><ChevronRight size={19} /></button></div></td>
-    </tr>)}</tbody>
-  </table></div>;
+function TenderList({ tenders, select, favorites, saving, toggle }) {
+  return <ul className="tender-list" role="list">{tenders.map(tender => {
+    const deadline = [displayDate(tender.closes), displayTime(tender.closes)].filter(Boolean).join(", ");
+    const emd = tender.amount !== null ? `EMD ${currency.format(tender.amount)}` : { No: "No EMD", Yes: "EMD required" }[tender.emd];
+    return <li className="tender-card" key={tender.id}>
+      <header className="tender-card-top">
+        <div className="tender-buyer">
+          <span className="tender-buyer-icon"><Landmark size={21} aria-hidden="true" /></span>
+          <div className="tender-buyer-text">
+            <strong>{tender.buyer || "Buyer unavailable"}</strong>
+            {tender.location.label && <span className="tender-location"><span aria-hidden="true">·</span><MapPin size={16} aria-hidden="true" />{tender.location.label}</span>}
+          </div>
+        </div>
+        <FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} />
+      </header>
+      <h3 className="tender-card-title"><button type="button" onClick={() => select(tender.id)}>
+        <span>{tender.title === tender.id ? "Untitled tender" : tender.title}</span>
+      </button></h3>
+      <BidReference id={tender.id} />
+      <footer className="tender-card-footer">
+        <div className="tender-card-meta">
+          {tender.closes && <time className="tender-closing" dateTime={tender.closes}><CalendarDays size={20} aria-hidden="true" />{deadline}</time>}
+          {tender.status !== "open" && tender.status !== "soon" && <Status status={tender.status} />}
+          <ClosingCountdown days={tender.daysLeft} />
+          {emd && <span className="tender-emd">{emd}</span>}
+        </div>
+        <button type="button" className="button primary" aria-label={`View details: ${tender.id}`} onClick={() => select(tender.id)}>View details <ArrowRight size={17} aria-hidden="true" /></button>
+      </footer>
+    </li>;
+  })}</ul>;
 }
 
 function useModal() {
@@ -187,30 +239,54 @@ function useModal() {
   return dialog;
 }
 
-function TenderDetails({ tender, close, favorites, saving, toggle }) {
+function TenderDetails({ tender, close, favorites, saving, toggle, requestDelete }) {
   const dialog = useModal();
   const fields = [
-    ["Category", tender.category], ["Buyer", tender.buyer], ["Department", tender.department], ["State / ministry", tender.state],
-    ["Bid starts (IST)", tender.starts && [displayDate(tender.starts), displayTime(tender.starts)].filter(Boolean).join(" · ")],
-    ["Closes (IST)", tender.closes && [displayDate(tender.closes), displayTime(tender.closes)].filter(Boolean).join(" · ")],
-    ["Quantity", tender.qty !== null && numbers.format(tender.qty)],
-    ["EMD", [tender.emd, tender.amount !== null && currency.format(tender.amount)].filter(Boolean).join(" · ")],
-    ["ePBG", [tender.epbg, tender.epbgPercent !== null && `${tender.epbgPercent}%`].filter(Boolean).join(" · ")],
-    ["Reverse auction", tender.ra], ["OEM authorization", tender.oem], ["Delivery address", tender.address],
+    ["Tender title", FileText, tender.title !== tender.id && tender.title],
+    ["Bid number", FileText, <BidReference id={tender.id} />],
+    ["Category", FileText, tender.category && tender.category.toLowerCase() !== tender.title.toLowerCase() && tender.category],
+    ["Closes (IST)", CalendarClock, <div className="bid-closing">
+      {tender.closes && <span>{[displayDate(tender.closes), displayTime(tender.closes)].filter(Boolean).join(" · ")}</span>}
+      <Status status={tender.status} />
+      <ClosingCountdown days={tender.daysLeft} />
+    </div>],
+    ["Buyer", FolderOpen, tender.buyer],
+    ["Quantity", Package, tender.qty !== null && numbers.format(tender.qty)],
+    ["Department", FolderOpen, tender.department],
+    ["State / ministry", MapPin, tender.state],
+    ["Delivery location", MapPin, tender.location.labels.filter(label => label !== tender.state).join("\n")],
+    ["Bid starts (IST)", CalendarDays, tender.starts && [displayDate(tender.starts), displayTime(tender.starts)].filter(Boolean).join(" · ")],
+    ["EMD", ShieldCheck, [tender.emd, tender.amount !== null && currency.format(tender.amount)].filter(Boolean).join(" · ")],
+    ["ePBG", ShieldCheck, [tender.epbg, tender.epbgPercent !== null && `${tender.epbgPercent}%`].filter(Boolean).join(" · ")],
+    ["Reverse auction", Gavel, tender.ra],
+    ["OEM authorization", ShieldCheck, tender.oem],
+    ["Delivery address", MapPin, tender.address],
   ];
-  return <dialog className="detail-dialog" ref={dialog} aria-labelledby="detail-title" onCancel={close} onClick={event => { if (event.target === event.currentTarget) close(); }}>
+
+  return <dialog className="detail-dialog bid-dialog" ref={dialog} aria-labelledby="key-details-title" onCancel={close} onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="detail-content">
-      <div className="detail-top"><span className="bid-id">{tender.id}</span><button type="button" className="icon-button" aria-label="Close tender details" onClick={close}><X size={22} /></button></div>
-      <h2 id="detail-title">{tender.title}</h2><Status status={tender.status} />
-      <dl className="detail-fields">{fields.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {tender.review && <div className="review"><strong>Review notes</strong><p>{tender.review}</p></div>}
-      <div className="specifications"><strong>Specification documents</strong>
-        {tender.specifications?.length ? tender.specifications.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer">
-          {/\/showcatalogue\//i.test(url) ? "Open GeM category specification" : tender.specifications.length === 1 ? "Open specification document" : `Open specification document ${index + 1}`} <ArrowUpRight size={14} />
-        </a>) : <p>Specification link unavailable for this bid.</p>}
+      <div className="bid-body">
+        <section className="key-details" aria-labelledby="key-details-title">
+          <header className="key-details-heading">
+            <h2 id="key-details-title">Key details</h2>
+            <button type="button" className="icon-button close-bid" aria-label="Close tender details" onClick={close} autoFocus><X size={22} /></button>
+          </header>
+          <dl className="detail-fields">{fields.filter(([, , value]) => value).map(([label, Icon, value]) => <div key={label}>
+            <dt><span className="detail-field-icon"><Icon size={17} aria-hidden="true" /></span>{label}</dt><dd>{value}</dd>
+          </div>)}</dl>
+        </section>
+        {tender.review && <div className="review"><strong>Review notes</strong><p>{tender.review}</p></div>}
       </div>
-      <div className="detail-actions"><FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} labeled />
-        {tender.pdf && <a className="button primary" href={tender.pdf} target="_blank" rel="noreferrer"><FileText size={17} /> Open bid PDF</a>}</div>
+      <footer className="bid-actions">
+        <FavoriteButton tender={tender} saved={favorites.has(tender.id)} busy={saving.has(tender.id)} toggle={toggle} labeled />
+        <button type="button" className="button delete-button" onClick={() => requestDelete(tender.id)}><Trash2 size={17} aria-hidden="true" /> Delete tender</button>
+        <div className="specifications" role="group" aria-label="Specification documents">
+          {tender.specifications?.length ? tender.specifications.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer">
+            {/\/showcatalogue\//i.test(url) ? "Open GeM category specification" : tender.specifications.length === 1 ? "View specifications" : `Open specification document ${index + 1}`} <ArrowUpRight size={14} />
+          </a>) : <p>Specification link unavailable</p>}
+        </div>
+        {tender.pdf && <a className="button primary" href={tender.pdf} target="_blank" rel="noreferrer"><FileText size={17} /> Open bid PDF</a>}
+      </footer>
     </div>
   </dialog>;
 }
@@ -272,10 +348,11 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const nextMidnight = (istCalendarDay(now) + 1) * day - istOffset;
     const nextCheck = (model?.tenders ?? []).reduce((next, tender) => {
       const closes = endTime(tender.closes);
       return closes !== null && closes >= now ? Math.min(next, closes + 1) : next;
-    }, now + 60_000);
+    }, Math.min(now + 60_000, nextMidnight));
     const timer = setTimeout(() => setNow(Date.now()), Math.max(1, nextCheck - Date.now()));
     return () => clearTimeout(timer);
   }, [model, now]);
@@ -329,6 +406,7 @@ function App() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: deletion }),
       });
       setModel(previous => ({ ...previous, tenders: previous.tenders.filter(tender => tender.id !== id) }));
+      setSelection(null);
       setDeletion(null);
       setNotice(`${id} was marked as deleted in Google Sheets.`);
     } catch (failure) {
@@ -338,7 +416,10 @@ function App() {
     }
   }
 
-  const tenders = useMemo(() => (model?.tenders ?? []).map(tender => ({ ...tender, status: tenderStatus(tender, now) })), [model, now]);
+  const tenders = useMemo(() => (model?.tenders ?? []).map(tender => {
+    const closes = endTime(tender.closes);
+    return { ...tender, location: tenderLocation(tender.address, tender.state), status: tenderStatus(tender, closes, now), daysLeft: closingDays(closes, now) };
+  }), [model, now]);
   const favorites = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const currentRows = tenders.filter(tender => tender.status !== "closed");
   const closedRows = tenders.filter(tender => tender.status === "closed");
@@ -346,12 +427,13 @@ function App() {
   const base = { all: currentRows, closed: closedRows, favorites: favoriteRows }[tab];
   const matching = base.filter(tender => {
     const words = filters.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const searchable = [tender.id, tender.title, tender.buyer, tender.department, tender.category, tender.state].join(" ").toLowerCase();
+    const searchable = [tender.id, tender.title, tender.buyer, tender.department, tender.category, tender.state, ...tender.location.labels].join(" ").toLowerCase();
     const matchesStatus = !filters.status || tender.status === filters.status || (filters.status === "active" && ["open", "soon"].includes(tender.status));
     return words.every(word => searchable.includes(word))
       && matchesStatus
       && matchesClosingDate(tender.closes, filters.closesFrom, filters.closesTo)
-      && ["category", "emd", "oem", "state"].every(key => !filters[key] || tender[key] === filters[key]);
+      && (!filters.state || tender.location.filterValues.includes(filters.state))
+      && ["category", "emd", "oem"].every(key => !filters[key] || tender[key] === filters[key]);
   }).sort((a, b) => {
     if (filters.sort === "title") return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
     const aTime = endTime(a.closes), bTime = endTime(b.closes);
@@ -391,7 +473,7 @@ function App() {
             <Select label="Sort tenders" className="sort" icon={ArrowDownUp} value={filters.sort} onChange={value => changeFilters({ ...filters, sort: value })} options={[["closing", isClosed ? "Earliest closing" : "Upcoming first"], ["latest", "Latest closing"], ["title", "Item name A–Z"]]} />
           </div>
           <FilterBar key={tab} tab={tab} filters={filters} update={(key, value) => changeFilters({ ...filters, [key]: value })} reset={() => changeFilters({ ...initialFilters, sort: filters.sort })} tenders={base} />
-          {visible.length > 0 ? <TenderTable tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} requestDelete={requestDelete} /> : <div className="empty" role="status">
+          {visible.length > 0 ? <TenderList tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} /> : <div className="empty" role="status">
             {isFavorites && !base.length ? <Star size={24} /> : <FolderOpen size={25} />}
             <strong>{loading ? "Loading tenders…" : !model ? "Tenders unavailable" : isFavorites && !base.length ? "No favorites yet" : !base.length ? isClosed ? "No closed tenders yet" : "No current tenders" : "No matching tenders"}</strong>
             {!loading && <p>{isFavorites && !base.length ? "Star a tender to save it here." : base.length ? "Try a different search or clear your filters." : ""}</p>}
@@ -405,7 +487,7 @@ function App() {
         {sourceHint && <footer className="main-footer"><Database size={14} /> {sourceHint}</footer>}
       </main>
     </div>
-    {selected && <TenderDetails tender={selected} close={() => setSelection(null)} favorites={favorites} saving={saving} toggle={toggle} />}
+    {selected && !toDelete && <TenderDetails tender={selected} close={() => setSelection(null)} favorites={favorites} saving={saving} toggle={toggle} requestDelete={requestDelete} />}
     {toDelete && <DeleteTender tender={toDelete} close={() => setDeletion(null)} confirm={confirmDelete} allowed={Boolean(model?.canDelete) && !loading} busy={deleting} error={deleteError} />}
   </div>;
 }
