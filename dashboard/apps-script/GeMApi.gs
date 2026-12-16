@@ -2,9 +2,12 @@ const GEM_API = {
   register: "GeM Tenders",
   changes: "GeM Dashboard Changes",
   deleted: "GeM Deleted Tenders",
+  favorites: "GeM Favorites",
   marker: "Deleted in dashboard",
+  favoriteMarker: "Favorite in dashboard",
   changesHeader: ["Bid number", "Created in dashboard", "Fields (JSON)"],
   deletedHeader: ["Bid number", "Deleted", "Deleted at (UTC)"],
+  favoriteHeader: ["Bid number", "Favorite"],
   fields: [
     "Category", "Department Name", "Address", "Closing (IST)", "EMD required", "ePBG required",
     "Organisation Name", "State Name", "Customer", "Item / scope", "Quantity", "EMD (INR)", "ePBG (%)",
@@ -30,10 +33,13 @@ function doPost(event) {
     return gemApiJson_({ ok: false, code: "UNAUTHORIZED" });
   }
   const action = request.action;
-  if (!["create", "read", "update", "delete"].includes(action)) return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
-  const id = String(request.id || "").trim().toUpperCase();
-  if ((id || action !== "read") && !/^GEM\/\d{4}\/[BR]\/\d{1,18}$/.test(id)) {
+  if (!["create", "read", "update", "delete", "favorites"].includes(action)) return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
+  const id = gemApiBid_(request.id);
+  if ((id || !["read", "favorites"].includes(action)) && !gemApiValidBid_(id)) {
     return gemApiJson_({ ok: false, code: "INVALID_BID" });
+  }
+  if (action === "favorites" && (id ? typeof request.saved !== "boolean" : request.saved !== undefined)) {
+    return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
   }
 
   const lock = LockService.getScriptLock();
@@ -46,6 +52,14 @@ function doPost(event) {
     const register = book.getSheetByName(GEM_API.register);
     if (!register || register.getLastColumn() < 1) return gemApiJson_({ ok: false, code: "REGISTER_MISSING" });
     if (request.sheetGid != null && request.sheetGid !== register.getSheetId()) return gemApiJson_({ ok: false, code: "WRONG_REGISTER" });
+    if (action === "favorites") {
+      const header = register.getRange(1, 1, 1, register.getLastColumn()).getValues()[0];
+      if (!header.includes("Bid number")) return gemApiJson_({ ok: false, code: "REGISTER_MISSING" });
+      const favorites = gemApiFavorites_(book, register, header, id, request.saved, request.seed);
+      if (!favorites) return gemApiJson_({ ok: true, needsSeed: true });
+      SpreadsheetApp.flush();
+      return gemApiJson_({ ok: true, favorites });
+    }
     const range = register.getRange(1, 1, Math.max(1, register.getLastRow()), register.getLastColumn());
     const [header, ...rows] = range.getValues();
     const bidColumn = header.indexOf("Bid number");
@@ -109,6 +123,7 @@ function gemApiTokenMatches_(provided, secret) {
 }
 
 const gemApiBid_ = value => String(value == null ? "" : value).trim().toUpperCase();
+const gemApiValidBid_ = id => /^GEM\/\d{4}\/[BR]\/\d{1,18}$/.test(id);
 const gemApiIsDeleted_ = value => /^(?:yes|true|delete|deleted|1)$/i.test(String(value).trim());
 
 function gemApiTab_(book, name, labels, create = false) {
@@ -130,15 +145,49 @@ function gemApiDeleted_(book) {
 
 function gemApiMarkDeleted_(book, register, header, bidColumn, id, deleted) {
   const { tab } = gemApiTab_(book, GEM_API.deleted, GEM_API.deletedHeader, true);
-  if (!header.includes(GEM_API.marker)) {
-    const column = Math.max(GEM_API.fields.length + 1, register.getLastColumn()) + 1;
-    const width = register.getMaxColumns();
-    if (column > width) register.insertColumnsAfter(width, column - width);
-    const letter = register.getRange(1, bidColumn + 1).getA1Notation().replace(/\d+$/, "");
-    const bids = `$${letter}$2:$${letter}`;
-    register.getRange(1, column).setFormula(`={"${GEM_API.marker}";ARRAYFORMULA(IF(${bids}="","",IF(COUNTIF('${GEM_API.deleted}'!$A$2:$A,${bids})>0,"Yes","")))}`);
-  }
+  gemApiAddMarker_(register, header, bidColumn, GEM_API.marker, bids =>
+    `IF(COUNTIF('${GEM_API.deleted}'!$A$2:$A,${bids})>0,"Yes","")`);
   if (!deleted.has(id)) tab.appendRow([id, "Yes", new Date().toISOString()]);
+}
+
+function gemApiAddMarker_(register, header, bidColumn, marker, valueFormula) {
+  if (header.includes(marker)) return;
+  // Put the formula beyond the columns the watcher replaces and match by bid number.
+  const column = Math.max(GEM_API.fields.length + 1, register.getLastColumn()) + 1;
+  const width = register.getMaxColumns();
+  if (column > width) register.insertColumnsAfter(width, column - width);
+  const letter = register.getRange(1, bidColumn + 1).getA1Notation().replace(/\d+$/, "");
+  const bids = `$${letter}$2:$${letter}`;
+  register.getRange(1, column).setFormula(`={"${marker}";ARRAYFORMULA(IF(${bids}="","",${valueFormula(bids)}))}`);
+}
+
+function gemApiFavorites_(book, register, header, id, saved, seed) {
+  const { tab: existing, rows } = gemApiTab_(book, GEM_API.favorites, GEM_API.favoriteHeader);
+  const initialized = Boolean(existing?.getLastRow());
+  if (!initialized && !Array.isArray(seed)) return null;
+  const tab = existing || book.insertSheet(GEM_API.favorites);
+  const favorites = new Map([...rows].reverse().filter(row => gemApiValidBid_(gemApiBid_(row[0])))
+    .map(row => [gemApiBid_(row[0]), /^yes$/i.test(String(row[1]).trim())]));
+  if (!initialized && Array.isArray(seed)) {
+    for (const bid of seed.map(gemApiBid_).filter(gemApiValidBid_)) favorites.set(bid, true);
+  }
+  if (id) favorites.set(id, saved);
+
+  if (!initialized) {
+    const values = [GEM_API.favoriteHeader, ...[...favorites].map(([bid, starred]) => [bid, starred ? "Yes" : "No"])];
+    const height = tab.getMaxRows();
+    if (values.length > height) tab.insertRowsAfter(height, values.length - height);
+    tab.getRange(1, 1, values.length, 2).setValues(values);
+    tab.getRange(1, 1, 1, 2).setFontWeight("bold");
+  } else if (id) {
+    const rowIndex = rows.findIndex(row => gemApiBid_(row[0]) === id);
+    if (rowIndex < 0) tab.appendRow([id, saved ? "Yes" : "No"]);
+    else tab.getRange(rowIndex + 2, 2).setValue(saved ? "Yes" : "No");
+  }
+
+  gemApiAddMarker_(register, header, header.indexOf("Bid number"), GEM_API.favoriteMarker, bids =>
+    `IF(UPPER(TRIM(IFNA(VLOOKUP(${bids},'${GEM_API.favorites}'!$A$2:$B,2,FALSE),"No")))="YES","Yes","No")`);
+  return [...favorites].filter(([, starred]) => starred).map(([bid]) => bid);
 }
 
 function gemApiFields_(submitted, header) {

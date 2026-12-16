@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { googleEnabled, googleLoadWarning, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
+import { googleEnabled, googleFavorites, googleFavoritesEnabled, googleLoadWarning, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
 import { localTenderSource } from "./local-data.mjs";
 import { normalizeBidNumber, normalizeTenders, specificationUrls } from "./tenders.mjs";
 
@@ -114,7 +114,7 @@ async function tenders(force) {
   return localTenders();
 }
 
-async function favorites() {
+async function localFavorites() {
   try {
     return JSON.parse(await readFile(favoritesPath, "utf8"));
   } catch (error) {
@@ -123,9 +123,14 @@ async function favorites() {
   }
 }
 
+function sheetFavorites(change) {
+  return queueGoogle(() => googleFavorites(localFavorites, change));
+}
+
 function setFavorite(id, saved) {
   const write = favoriteWrites.then(async () => {
-    const ids = new Set(await favorites());
+    if (googleFavoritesEnabled) return sheetFavorites({ id, saved });
+    const ids = new Set(await localFavorites());
     if (saved) ids.add(id);
     else ids.delete(id);
     const result = [...ids];
@@ -164,12 +169,20 @@ async function readJson(req, res) {
 async function favoriteRequest(req, res) {
   const change = await readJson(req, res);
   if (res.writableEnded) return;
-  if (typeof change?.id !== "string" || typeof change.saved !== "boolean") {
+  const id = typeof change?.id === "string" && normalizeBidNumber(change.id);
+  if (!id || typeof change.saved !== "boolean") {
     return json(res, 400, { error: "Choose a tender and favorite state." });
   }
-  const available = await tenders(false);
-  if (!available.tenders.some(row => row.id === change.id)) return json(res, 404, { error: "Tender could not be found." });
-  return json(res, 200, { favorites: await setFavorite(change.id, change.saved) });
+  if (change.saved) {
+    const available = await tenders(false);
+    if (!available.tenders.some(row => row.id === id)) return json(res, 404, { error: "Tender could not be found." });
+  }
+  try {
+    return json(res, 200, { favorites: await setFavorite(id, change.saved) });
+  } catch (error) {
+    if (!googleFavoritesEnabled) throw error;
+    return json(res, 502, { error: googleLoadWarning(error) });
+  }
 }
 
 async function deleteRequest(req, res) {
@@ -212,7 +225,15 @@ async function serve(req, res) {
     return json(res, 200, { ...payload, sheetUrl });
   }
   if (url.pathname === "/api/tenders/mark-deleted" && req.method === "POST") return deleteRequest(req, res);
-  if (url.pathname === "/api/favorites" && req.method === "GET") return json(res, 200, { favorites: await favorites() });
+  if (url.pathname === "/api/favorites" && req.method === "GET") {
+    await favoriteWrites;
+    if (!googleFavoritesEnabled) return json(res, 200, { favorites: await localFavorites() });
+    try {
+      return json(res, 200, { favorites: await sheetFavorites() });
+    } catch (error) {
+      return json(res, 502, { error: googleLoadWarning(error) });
+    }
+  }
   if (url.pathname === "/api/favorites" && req.method === "PATCH") return favoriteRequest(req, res);
   if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "Endpoint could not be found." });
   if (vite) return vite.middlewares(req, res);

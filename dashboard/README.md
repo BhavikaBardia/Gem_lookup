@@ -39,19 +39,27 @@ Both Excel modes accept the **Tenders** tab from the Mac watcher or the **GeM Te
 
 1. Use a Node.js 22+ host with HTTPS. Set the app directory to `dashboard`, the build command to `npm ci && npm run build`, and the start command to `npm start`. The Node process serves both the built frontend and `/api/tenders`.
 2. Set `HOST=0.0.0.0`. Set a `DASHBOARD_PASSWORD` in your host's secrets to protect the dashboard if the host does not already provide access control. The default username is `gem`. Set `DASHBOARD_USER` to choose a different one.
-3. Use a persistent disk mounted as `DATA_DIR`. For Excel, place `tenders.xlsx` or `tenders.json` on that disk. The server stores favorites in `favorites.json` in the same directory. Use one app instance with this file-based storage.
+3. For Excel, put `tenders.xlsx` or `tenders.json` in `DATA_DIR`. When the dashboard uses file-based favorites, it stores them in `favorites.json` in the same directory. Use a persistent disk and one app instance with this storage.
 
 The repository includes `data/favorites.json`, which contains the saved tender IDs. When setting up a new instance with a custom `DATA_DIR`, copy that file there to carry over the shortlist. The Favorites tab shows saved IDs that match records in the loaded tender source. Workbook files, snapshots, and `specification-links.json` are local data files. Upload them to the host's persistent disk as needed, or connect Google Sheets for live data.
 
+On Render, a redeploy, restart, or free-instance spin-down can discard changes to favorites stored on the default filesystem. On a paid service, point `DATA_DIR` inside the attached disk's mount path to keep favorite changes across those events. [Render persistent disks](https://render.com/docs/disks) · [Render free service limits](https://render.com/docs/free)
+
 ## Live Google Sheets with Apps Script
 
-Use this connection to let Render call an Apps Script web app attached to your GeM spreadsheet. The API supports creating, reading, updating, and marking tenders deleted by bid number. The dashboard uses the read and delete actions.
+Use this connection to let Render call an Apps Script web app attached to your GeM spreadsheet. The dashboard reads tenders, saves favorites, and marks tenders deleted by bid number.
 
 1. In the [GeM tender spreadsheet](https://docs.google.com/spreadsheets/d/1Q1tYUHIaeKAd5ZLGbjxaYyp2vtqw2uTONwXGtDDsjTY/edit#gid=279476442), open **Extensions → Apps Script**. Create a script file named `GeMApi` and paste [GeMApi.gs](apps-script/GeMApi.gs) into it. Keep the existing PDF watcher in the same Apps Script project.
 2. Under **Project Settings → Script properties**, set `GEM_SPREADSHEET_ID` to `1Q1tYUHIaeKAd5ZLGbjxaYyp2vtqw2uTONwXGtDDsjTY` and set `GEM_APPS_SCRIPT_TOKEN` to a random secret. Generate one with `openssl rand -hex 32`. [Apps Script properties](https://developers.google.com/apps-script/guides/properties)
 3. In Apps Script, choose **Deploy → New deployment → Web app**. Use **Execute as Me** and **Who has access: Anyone** so Render can reach the endpoint. The script checks the shared secret before accessing the spreadsheet. Authorize the deployment and copy the URL ending in `/exec`. [Apps Script web apps](https://developers.google.com/apps-script/guides/web)
 4. In Render’s runtime environment, set `GEM_APPS_SCRIPT_URL` to the deployed URL and `GEM_APPS_SCRIPT_TOKEN` to the same secret. For the dashboard Delete button, set `GOOGLE_SHEETS_WRITE=1`. Enable the dashboard password or protect the deployed service with your team's access control before giving users access to Delete. Choose **Save and deploy**. [Render runtime settings](https://render.com/docs/configure-environment-variables)
 5. Open the dashboard and click **Refresh data**. The source should show **Google Sheets**. If the register contains expired bids, look under **Closed tenders**.
+
+### Favorites in Google Sheets
+
+With Apps Script configured, the dashboard saves the shared shortlist in the **GeM Favorites** tab. Each saved or removed bid has a **Favorite** value of **Yes** or **No**. The **Favorite in dashboard** column in **GeM Tenders** looks up that value by bid number, so it follows the bid when the PDF watcher rebuilds the register. Edit the value in **GeM Favorites** to change it from the spreadsheet.
+
+For an existing setup, save the updated **GeMApi.gs** and edit the current web app deployment to use a **New version**. This retains the same `/exec` URL. The first dashboard connection imports the saved IDs from that server's `favorites.json`. Later connections read the Google Sheet. [Manage Apps Script deployments](https://developers.google.com/apps-script/concepts/deployments)
 
 ### Apps Script requests
 
@@ -63,6 +71,7 @@ Send JSON in a `POST` to the web app. Include `token` and `action` in the body. 
 | `create` | `id`, `values` | Adds a bid with the specified fields. |
 | `update` | `id`, `values` | Updates the specified fields on an existing bid. |
 | `delete` | `id` | Marks the bid in **GeM Deleted Tenders** and keeps its register row. |
+| `favorites` | Optional `id` with boolean `saved` | Reads the shared shortlist or sets a bid to Yes or No. The first call returns `needsSeed` until the dashboard supplies the legacy `seed` list. |
 
 Use the exact register headings as `values` keys, such as `Item / scope`, `Quantity`, and `Specification document`. For dates, send `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm:ss` in IST. Use `null` to clear a field.
 

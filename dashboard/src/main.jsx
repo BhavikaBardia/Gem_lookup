@@ -19,6 +19,7 @@ const timeFormat = new Intl.DateTimeFormat("en-IN", { timeZone, hour: "numeric",
 const initialFilters = { query: "", status: "", category: "", closesFrom: "", closesTo: "", emd: "", oem: "", state: "", sort: "closing" };
 const statuses = { open: "Open", soon: "Closing soon", closed: "Closed", scheduled: "Scheduled", unknown: "Undated" };
 const views = { all: "All tenders", closed: "Closed tenders", favorites: "Favorites" };
+const pendingFavoritesKey = "gem.pending-favorites";
 
 function endTime(value) {
   return value ? Date.parse(value.length === 10 ? `${value}T23:59:59.999+05:30` : value) : null;
@@ -63,9 +64,29 @@ async function api(path, options) {
   }
   const body = await response.json();
   if (!response.ok) {
-    throw new Error(body?.error || "Could not connect to the dashboard.");
+    throw Object.assign(new Error(body?.error || "Could not connect to the dashboard."), { status: response.status });
   }
   return body;
+}
+
+function pendingFavoriteChanges() {
+  try {
+    const changes = JSON.parse(sessionStorage.getItem(pendingFavoritesKey) ?? "[]");
+    if (Array.isArray(changes)) return changes.filter(change => typeof change?.id === "string" && typeof change.saved === "boolean");
+  } catch {
+    // Favorite requests still work when browser storage is unavailable.
+  }
+  return [];
+}
+
+function updatePendingFavorites(update) {
+  try {
+    const changes = update(pendingFavoriteChanges());
+    if (changes.length) sessionStorage.setItem(pendingFavoritesKey, JSON.stringify(changes));
+    else sessionStorage.removeItem(pendingFavoritesKey);
+  } catch {
+    // The server remains the source of saved favorites.
+  }
 }
 
 const sourceLabels = { google: "Google Sheets", workbook: "Excel workbook", excel: "Excel snapshot" };
@@ -328,10 +349,11 @@ function App() {
     setLoading(true);
     setError("");
     setNotice("");
+    for (const change of pendingFavoriteChanges()) queueFavoriteChange(change);
     const updateFavorites = writeQueue.current.then(async () => {
       setFavoriteIds((await api("/api/favorites")).favorites);
-    });
-    writeQueue.current = updateFavorites.catch(() => {});
+    }).catch(failure => setError(failure.message));
+    writeQueue.current = updateFavorites;
     try {
       const [data] = await Promise.all([api(`/api/tenders${force ? "?refresh=1" : ""}`), updateFavorites]);
       setModel(data);
@@ -376,18 +398,28 @@ function App() {
   }
 
   function toggle(tender, saved) {
-    setSaving(previous => new Set(previous).add(tender.id));
+    const change = { id: tender.id, saved: !saved };
+    updatePendingFavorites(changes => [...changes.filter(entry => entry.id !== change.id), change]);
     setError("");
+    queueFavoriteChange(change);
+  }
+
+  function queueFavoriteChange(change) {
+    const { id, saved } = change;
+    setSaving(previous => new Set(previous).add(id));
+    const acknowledge = () => updatePendingFavorites(changes => changes.filter(entry => entry.id !== id || entry.saved !== saved));
     writeQueue.current = writeQueue.current.then(async () => {
       try {
         const result = await api("/api/favorites", {
-          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: tender.id, saved: !saved }),
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change), keepalive: true,
         });
         setFavoriteIds(result.favorites);
+        acknowledge();
       } catch (failure) {
+        if (failure.status === 400 || failure.status === 404) acknowledge();
         setError(failure.message);
       } finally {
-        setSaving(previous => { const next = new Set(previous); next.delete(tender.id); return next; });
+        setSaving(previous => { const next = new Set(previous); next.delete(id); return next; });
       }
     });
   }

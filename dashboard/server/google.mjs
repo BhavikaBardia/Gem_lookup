@@ -8,6 +8,7 @@ export const sheetGid = Number(process.env.GOOGLE_SHEET_GID ?? 279476442);
 export const sheetUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit#gid=${sheetGid}`;
 export const googleEnabled = appsScriptEnabled || Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
 export const googleWriteEnabled = googleEnabled && process.env.GOOGLE_SHEETS_WRITE === "1";
+export const googleFavoritesEnabled = appsScriptEnabled;
 
 const tokenUrl = "https://oauth2.googleapis.com/token";
 const sheetsUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`;
@@ -123,6 +124,23 @@ export async function readGoogleSheet() {
   }
   const { rows, deleted } = await readRegister();
   return { rows, deleted };
+}
+
+export async function googleFavorites(loadSeed, change) {
+  try {
+    const options = { saved: change?.saved };
+    let result = await callAppsScript("favorites", sheetId, sheetGid, change?.id, options);
+    if (result.needsSeed) {
+      result = await callAppsScript("favorites", sheetId, sheetGid, change?.id, { ...options, seed: await loadSeed() });
+    }
+    if (!Array.isArray(result.favorites)) throw new Error("Invalid Google Sheets favorites response.");
+    return result.favorites.map(normalizeBidNumber).filter(Boolean);
+  } catch (error) {
+    if (error.code === "APPS_SCRIPT" && error.reason === "BAD_REQUEST") {
+      throw Object.assign(new Error("Update the GeMApi Apps Script deployment to use Google Sheets favorites."), { code: "APPS_SCRIPT" });
+    }
+    throw error;
+  }
 }
 
 function columnLetter(index) {
