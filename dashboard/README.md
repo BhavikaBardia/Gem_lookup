@@ -61,6 +61,10 @@ With Apps Script configured, the dashboard saves the shared shortlist in the **G
 
 For an existing setup, save the updated **GeMApi.gs** and edit the current web app deployment to use a **New version**. This retains the same `/exec` URL. The first dashboard connection imports the saved IDs from that server's `favorites.json`. Later connections read the Google Sheet. [Manage Apps Script deployments](https://developers.google.com/apps-script/concepts/deployments)
 
+### Bid assignments in Google Sheets
+
+Use the assignee dropdown on a tender card or under **Key details** to assign a bid to **Mukesh** or **Arham**, or choose **Unassigned** to clear it. Open **Assignments** in the sidebar to see counts and filter bids by assignee. Turn on **Show closed bids** to include past bids. The first assignment creates the **GeM Assignments** tab. Each assignment is saved by bid number and follows that bid across dashboard views and PDF imports. Use the latest Apps Script deployment to enable assignments. The same URL and token are used for favorites and assignments.
+
 ### Apps Script requests
 
 Send JSON in a `POST` to the web app. Include `token` and `action` in the body. A successful response has `ok: true`. Failures have `ok: false` and a `code`.
@@ -72,6 +76,7 @@ Send JSON in a `POST` to the web app. Include `token` and `action` in the body. 
 | `update` | `id`, `values` | Updates the specified fields on an existing bid. |
 | `delete` | `id` | Marks the bid in **GeM Deleted Tenders** and keeps its register row. |
 | `favorites` | Optional `id` with boolean `saved` | Reads the shared shortlist or sets a bid to Yes or No. The first call returns `needsSeed` until the dashboard supplies the legacy `seed` list. |
+| `assign` | `id`, `assignee` | Assigns a bid to one of the names returned by `read`. Send an empty string to clear the assignment. |
 
 Use the exact register headings as `values` keys, such as `Item / scope`, `Quantity`, and `Specification document`. For dates, send `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm:ss` in IST. Use `null` to clear a field.
 

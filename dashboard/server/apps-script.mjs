@@ -9,6 +9,8 @@ const messages = {
   UNAUTHORIZED: "The Apps Script token does not match. Check GEM_APPS_SCRIPT_TOKEN in Render and Script properties.",
   NOT_CONFIGURED: "Set GEM_SPREADSHEET_ID in Apps Script Script properties.",
   WRONG_REGISTER: "The Apps Script deployment points to a different spreadsheet or tab. Check the configured IDs.",
+  INVALID_BID: "Choose a valid GeM bid number.",
+  INVALID_ASSIGNEE: "Choose an assignee from the list.",
   REGISTER_MISSING: 'The Apps Script spreadsheet needs a "GeM Tenders" tab with a "Bid number" column.',
   BUSY: "The GeM PDF watcher is updating the sheet. Refresh again when it finishes.",
 };

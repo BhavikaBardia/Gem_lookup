@@ -3,11 +3,14 @@ const GEM_API = {
   changes: "GeM Dashboard Changes",
   deleted: "GeM Deleted Tenders",
   favorites: "GeM Favorites",
+  assignments: "GeM Assignments",
+  assignees: ["Mukesh", "Arham"],
   marker: "Deleted in dashboard",
   favoriteMarker: "Favorite in dashboard",
   changesHeader: ["Bid number", "Created in dashboard", "Fields (JSON)"],
   deletedHeader: ["Bid number", "Deleted", "Deleted at (UTC)"],
   favoriteHeader: ["Bid number", "Favorite"],
+  assignmentHeader: ["Bid number", "Assignee"],
   fields: [
     "Category", "Department Name", "Address", "Closing (IST)", "EMD required", "ePBG required",
     "Organisation Name", "State Name", "Customer", "Item / scope", "Quantity", "EMD (INR)", "ePBG (%)",
@@ -33,13 +36,16 @@ function doPost(event) {
     return gemApiJson_({ ok: false, code: "UNAUTHORIZED" });
   }
   const action = request.action;
-  if (!["create", "read", "update", "delete", "favorites"].includes(action)) return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
+  if (!["create", "read", "update", "delete", "favorites", "assign"].includes(action)) return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
   const id = gemApiBid_(request.id);
   if ((id || !["read", "favorites"].includes(action)) && !gemApiValidBid_(id)) {
     return gemApiJson_({ ok: false, code: "INVALID_BID" });
   }
   if (action === "favorites" && (id ? typeof request.saved !== "boolean" : request.saved !== undefined)) {
     return gemApiJson_({ ok: false, code: "BAD_REQUEST" });
+  }
+  if (action === "assign" && request.assignee !== "" && !GEM_API.assignees.includes(request.assignee)) {
+    return gemApiJson_({ ok: false, code: "INVALID_ASSIGNEE" });
   }
 
   const lock = LockService.getScriptLock();
@@ -85,7 +91,22 @@ function doPost(event) {
           links: row.map((value, column) => gemApiReadLink_(formulas[sheetRow][column], richText[sheetRow][column])),
         }];
       });
-      return gemApiJson_({ ok: true, rows: [{ values: header }, ...results], deleted: [...deleted] });
+      const { rows: entries } = gemApiTab_(book, GEM_API.assignments, GEM_API.assignmentHeader);
+      const assignments = Object.fromEntries([...entries].reverse().map(([bid, value]) => {
+        const assignee = String(value).trim();
+        return [gemApiBid_(bid), GEM_API.assignees.includes(assignee) ? assignee : ""];
+      }).filter(([bid]) => gemApiValidBid_(bid)));
+      return gemApiJson_({ ok: true, rows: [{ values: header }, ...results], deleted: [...deleted], assignments, assignees: GEM_API.assignees });
+    }
+
+    if (action === "assign") {
+      if (rowIndex === -1 || deleted.has(id)) return gemApiJson_({ ok: false, code: "NOT_FOUND" });
+      const { tab, rows: entries } = gemApiTab_(book, GEM_API.assignments, GEM_API.assignmentHeader, Boolean(request.assignee));
+      const entry = entries.findIndex(row => gemApiBid_(row[0]) === id);
+      if (entry !== -1) tab.getRange(entry + 2, 2).setValue(request.assignee);
+      else if (request.assignee) tab.appendRow([id, request.assignee]);
+      SpreadsheetApp.flush();
+      return gemApiJson_({ ok: true, id, assignee: request.assignee });
     }
 
     if (action === "delete") {

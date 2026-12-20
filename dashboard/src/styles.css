@@ -96,6 +96,12 @@ h1, h2, p { margin: 0; }
 .register-heading > div { display: flex; align-items: center; gap: 9px; }
 .register-heading h2 { font-size: 1.18rem; font-weight: 740; letter-spacing: -.035em; }
 .result-count { min-width: 24px; padding: 3px 7px; border-radius: 18px; color: var(--accent-hover); background: var(--tint-strong); font-size: .76rem; font-weight: 740; text-align: center; }
+.assignment-filters, .assignment-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.assignment-filters { justify-content: space-between; padding: 0 17px 12px; }
+.assignment-group[aria-pressed="true"] { background: var(--tint-strong); border-color: var(--accent); color: var(--accent-hover); }
+.assignment-group[aria-pressed="true"] .result-count { background: var(--accent); color: #fff; }
+.include-closed { display: inline-flex; align-items: center; min-height: 36px; gap: 7px; color: var(--muted); font-size: .84rem; font-weight: 600; cursor: pointer; }
+.include-closed input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .filters { padding: 0 17px 14px; }
 .filter-row { display: flex; gap: 9px; flex-wrap: wrap; }
 .filter-row.advanced { margin-top: 9px; }
@@ -142,6 +148,12 @@ h1, h2, p { margin: 0; }
 .tender-closing { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); font-weight: 760; }
 .tender-closing svg { color: var(--accent); }
 .tender-emd { color: var(--muted); }
+.tender-assignment { max-width: 100%; }
+.assignment-select { display: inline-flex; min-height: 32px; }
+.assignment-select select { min-height: 30px; padding-left: 30px; color: inherit; font-size: .8rem; }
+.assignment-select.assigned { background: var(--tint-strong); color: var(--accent-hover); }
+.assignment-select[aria-busy="true"] .select-icon { animation: spin 1.25s linear infinite; }
+.assignment-select select:disabled { cursor: default; }
 .tender-card-footer > .button { margin-left: auto; }
 .closing-countdown { display: inline-flex; align-items: center; width: fit-content; gap: 6px; padding: 3px 8px; border: 1px solid #b9dfc5; border-radius: 7px; background: #edf8ef; color: #216343; font-size: .75rem; font-weight: 680; line-height: 1.35; white-space: nowrap; }
 .closing-countdown.urgent { border-color: #efbcb4; background: #fff0ed; color: #962e26; }
@@ -237,7 +249,7 @@ h1, h2, p { margin: 0; }
   .page-heading p { margin-top: 6px; font-size: .9rem; }
   .refresh { min-height: 35px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 18px; }
-  .register-heading, .filters, .tender-list, .register-footer { padding-inline: 11px; }
+  .register-heading, .assignment-filters, .filters, .tender-list, .register-footer { padding-inline: 11px; }
   .register-heading h2 { font-size: 1.03rem; }
   .search { flex-basis: 100%; }
   .filter-row { gap: 6px; }

@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { googleEnabled, googleFavorites, googleFavoritesEnabled, googleLoadWarning, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
+import { appsScriptEnabled } from "./apps-script.mjs";
+import { assignGoogleTender, googleEnabled, googleFavorites, googleLoadWarning, googleWriteEnabled, markGoogleTenderDeleted, readGoogleSheet, sheetUrl } from "./google.mjs";
 import { localTenderSource } from "./local-data.mjs";
 import { normalizeBidNumber, normalizeTenders, specificationUrls } from "./tenders.mjs";
 
@@ -95,10 +96,10 @@ async function tenders(force) {
     if (!force && liveCache && Date.now() - Date.parse(liveCache.source.updatedAt) < 60_000) return liveCache;
     try {
       liveRefresh ??= queueGoogle(async () => {
-        const { rows, deleted } = await readGoogleSheet();
-        const visible = normalizeTenders(rows).filter(row => !deleted.has(row.id));
+        const { rows, deleted, assignments, assignees = [] } = await readGoogleSheet();
+        const visible = normalizeTenders(rows).filter(row => !deleted.has(row.id)).map(row => ({ ...row, assignee: assignments?.[row.id] ?? "" }));
         await saveDeletedCache(deleted);
-        liveCache = { tenders: visible, source: { type: "google", name: "Google Sheets", updatedAt: new Date().toISOString() }, canDelete: googleWriteEnabled };
+        liveCache = { tenders: visible, assignees, source: { type: "google", name: "Google Sheets", updatedAt: new Date().toISOString() }, canDelete: googleWriteEnabled };
         return liveCache;
       }).finally(() => { liveRefresh = undefined; });
       return await liveRefresh;
@@ -129,7 +130,7 @@ function sheetFavorites(change) {
 
 function setFavorite(id, saved) {
   const write = favoriteWrites.then(async () => {
-    if (googleFavoritesEnabled) return sheetFavorites({ id, saved });
+    if (appsScriptEnabled) return sheetFavorites({ id, saved });
     const ids = new Set(await localFavorites());
     if (saved) ids.add(id);
     else ids.delete(id);
@@ -180,7 +181,30 @@ async function favoriteRequest(req, res) {
   try {
     return json(res, 200, { favorites: await setFavorite(id, change.saved) });
   } catch (error) {
-    if (!googleFavoritesEnabled) throw error;
+    if (!appsScriptEnabled) throw error;
+    return json(res, 502, { error: googleLoadWarning(error) });
+  }
+}
+
+async function assignmentRequest(req, res) {
+  const change = await readJson(req, res);
+  if (res.writableEnded) return;
+  const id = typeof change?.id === "string" && normalizeBidNumber(change.id);
+  if (!id || typeof change.assignee !== "string") return json(res, 400, { error: "Choose a tender and assignee." });
+  if (!appsScriptEnabled) return json(res, 409, { error: "Connect Apps Script to save tender assignments." });
+
+  try {
+    const result = await queueGoogle(async () => {
+      const assignment = await assignGoogleTender(id, change.assignee);
+      if (assignment && liveCache) {
+        liveCache = { ...liveCache, tenders: liveCache.tenders.map(row => row.id === id ? { ...row, assignee: assignment.assignee } : row) };
+      }
+      return assignment;
+    });
+    if (!result) return json(res, 404, { error: "This bid number could not be found in Google Sheets." });
+    return json(res, 200, result);
+  } catch (error) {
+    if (["INVALID_ASSIGNEE", "INVALID_BID"].includes(error.reason)) return json(res, 400, { error: error.message });
     return json(res, 502, { error: googleLoadWarning(error) });
   }
 }
@@ -229,9 +253,10 @@ async function serve(req, res) {
     return json(res, 200, { ...payload, sheetUrl });
   }
   if (url.pathname === "/api/tenders/mark-deleted" && req.method === "POST") return deleteRequest(req, res);
+  if (url.pathname === "/api/tenders/assignment" && req.method === "PATCH") return assignmentRequest(req, res);
   if (url.pathname === "/api/favorites" && req.method === "GET") {
     await favoriteWrites;
-    if (!googleFavoritesEnabled) return json(res, 200, { favorites: await localFavorites() });
+    if (!appsScriptEnabled) return json(res, 200, { favorites: await localFavorites() });
     try {
       return json(res, 200, { favorites: await sheetFavorites() });
     } catch (error) {

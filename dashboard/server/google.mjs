@@ -8,7 +8,6 @@ export const sheetGid = Number(process.env.GOOGLE_SHEET_GID ?? 279476442);
 export const sheetUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit#gid=${sheetGid}`;
 export const googleEnabled = appsScriptEnabled || Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
 export const googleWriteEnabled = googleEnabled && process.env.GOOGLE_SHEETS_WRITE === "1";
-export const googleFavoritesEnabled = appsScriptEnabled;
 
 const tokenUrl = "https://oauth2.googleapis.com/token";
 const sheetsUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`;
@@ -120,10 +119,18 @@ export async function readGoogleSheet() {
   if (appsScriptEnabled) {
     const result = await callAppsScript("read", sheetId, sheetGid);
     if (!Array.isArray(result.rows) || !Array.isArray(result.deleted)) throw new Error("Apps Script returned an invalid tender register.");
-    return { rows: result.rows, deleted: new Set(result.deleted.map(normalizeBidNumber)) };
+    return { rows: result.rows, deleted: new Set(result.deleted.map(normalizeBidNumber)), assignments: result.assignments,
+      assignees: Array.isArray(result.assignees) ? result.assignees : [] };
   }
   const { rows, deleted } = await readRegister();
   return { rows, deleted };
+}
+
+export async function assignGoogleTender(id, assignee) {
+  const result = await callAppsScript("assign", sheetId, sheetGid, id, { assignee });
+  if (!result.ok) return null;
+  if (result.id !== id || result.assignee !== assignee) throw new Error("Apps Script did not confirm the assignment.");
+  return { id, assignee };
 }
 
 export async function googleFavorites(loadSeed, change) {

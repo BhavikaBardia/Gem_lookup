@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowDownUp, ArrowRight, ArrowUpRight, CalendarClock, CalendarDays, ChevronDown, ChevronLeft,
   ChevronRight, CircleCheck, Clock3, Copy, Database, FileSpreadsheet, FileText, FolderArchive, FolderOpen,
-  Gavel, Landmark, LayoutGrid, ListFilter, MapPin, Package, RefreshCw, Search, ShieldCheck, Star, Trash2, X,
+  Gavel, Landmark, LayoutGrid, ListFilter, MapPin, Package, RefreshCw, Search, ShieldCheck, Star, Trash2, UserRound, X,
 } from "lucide-react";
 import { tenderLocation } from "./tender-location.js";
 import "./styles.css";
@@ -16,9 +16,9 @@ const numbers = new Intl.NumberFormat("en-IN");
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat("en-IN", { timeZone, day: "numeric", month: "short", year: "numeric" });
 const timeFormat = new Intl.DateTimeFormat("en-IN", { timeZone, hour: "numeric", minute: "2-digit", hour12: true });
-const initialFilters = { query: "", status: "", category: "", closesFrom: "", closesTo: "", emd: "", oem: "", state: "", sort: "closing" };
+const initialFilters = { query: "", status: "", category: "", closesFrom: "", closesTo: "", emd: "", oem: "", state: "", assignee: "all", showClosed: false, sort: "closing" };
 const statuses = { open: "Open", soon: "Closing soon", closed: "Closed", scheduled: "Scheduled", unknown: "Undated" };
-const views = { all: "All tenders", closed: "Closed tenders", favorites: "Favorites" };
+const views = { all: "All tenders", closed: "Closed tenders", favorites: "Favorites", assignments: "Assignments" };
 const pendingFavoritesKey = "gem.pending-favorites";
 
 function endTime(value) {
@@ -99,6 +99,7 @@ function Sidebar({ tab, navigate, closedCount, favoriteCount, source }) {
       <button type="button" className="nav-link" aria-current={tab === "all" ? "page" : undefined} onClick={() => navigate("all")}><LayoutGrid size={19} /> <span>{views.all}</span></button>
       <button type="button" className="nav-link" aria-current={tab === "closed" ? "page" : undefined} onClick={() => navigate("closed")}><FolderArchive size={19} /> <span>{views.closed}</span><small>{closedCount}</small></button>
       <button type="button" className="nav-link" aria-current={tab === "favorites" ? "page" : undefined} onClick={() => navigate("favorites")}><Star size={19} /> <span>{views.favorites}</span><small>{favoriteCount}</small></button>
+      <button type="button" className="nav-link" aria-current={tab === "assignments" ? "page" : undefined} onClick={() => navigate("assignments")}><UserRound size={19} /> <span>{views.assignments}</span></button>
     </nav>
     <div className="sidebar-bottom">
       <div className="source-box"><div className="source-icon"><Database size={17} /></div><div><span>Data source</span><strong>{sourceLabels[source?.type] ?? "Awaiting data"}</strong></div></div>
@@ -135,27 +136,44 @@ function Overview({ tenders, favoriteCount, navigate, changeFilters, now }) {
   </>;
 }
 
-function Select({ label, value, options, onChange, icon: Icon, className = "" }) {
-  return <label className={`select ${className}`}>
+function Select({ label, value, options, onChange, icon: Icon, className = "", disabled, busy }) {
+  return <label className={`select ${className}`} aria-busy={busy || undefined}>
     <span className="sr-only">{label}</span>
     {Icon && <Icon size={15} className="select-icon" />}
-    <select value={value} onChange={event => onChange(event.target.value)}>
+    <select value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
       {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
     </select><ChevronDown size={15} className="select-chevron" />
   </label>;
 }
 
-function FilterBar({ tab, filters, update, reset, tenders }) {
+function AssignmentFilters({ tenders, assignees, selected, select, showClosed, toggleClosed }) {
+  return <div className="assignment-filters">
+    <div className="assignment-groups" role="group" aria-label="Filter by assignee">
+      {[...assignees, ""].map(assignee => {
+        const count = tenders.filter(tender => (tender.assignee ?? "") === assignee).length;
+        return <button key={assignee} type="button" className="button assignment-group" aria-pressed={selected === assignee}
+          onClick={() => select(selected === assignee ? "all" : assignee)}>
+          {assignee || "Unassigned"} <span className="result-count">{numbers.format(count)}</span>
+        </button>;
+      })}
+    </div>
+    <label className="include-closed"><input type="checkbox" checked={showClosed} onChange={event => toggleClosed(event.target.checked)} /> Show closed bids</label>
+  </div>;
+}
+
+function FilterBar({ tab, filters, update, reset, tenders, assignees }) {
   const [panel, setPanel] = useState(null);
   const datesOpen = panel === "dates";
   const advancedOpen = panel === "advanced";
   const valuesFor = key => [...new Set(tenders.flatMap(tender => key === "state" ? tender.location.filterValues : [tender[key]]).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b)).map(value => [value, value]);
-  const hasFilters = Object.entries(filters).some(([key, value]) => key !== "sort" && value);
+  const hasAssigneeFilter = assignees.length > 0 && filters.assignee !== "all";
+  const hasFilters = hasAssigneeFilter || Object.entries(filters).some(([key, value]) => key !== "sort" && key !== "assignee" && value);
   const { closesFrom, closesTo } = filters;
   const invalidRange = Boolean(closesFrom && closesTo && closesFrom > closesTo);
-  const advancedCount = [filters.emd, filters.oem, filters.state].filter(Boolean).length;
-  const statusOptions = Object.entries(statuses).filter(([status]) => status !== "closed" || tab === "favorites");
+  const hasAssigneeSelect = tab !== "assignments" && assignees.length > 0;
+  const advancedCount = [filters.emd, filters.oem, filters.state, hasAssigneeSelect && hasAssigneeFilter].filter(Boolean).length;
+  const statusOptions = Object.entries(statuses).filter(([status]) => status !== "closed" || tab === "favorites" || filters.showClosed);
   return <div className="filters">
     <div className="filter-row">
       <label className="search"><Search size={19} /><span className="sr-only">Search tenders</span><input type="search" placeholder="Search by item, bid number or buyer" value={filters.query} onChange={event => update("query", event.target.value)} /></label>
@@ -176,6 +194,7 @@ function FilterBar({ tab, filters, update, reset, tenders }) {
       <Select label="EMD required" value={filters.emd} onChange={value => update("emd", value)} options={[["", "Any EMD requirement"], ["Yes", "EMD required"], ["No", "No EMD"], ["Unknown", "EMD unknown"]]} />
       <Select label="OEM authorization" value={filters.oem} onChange={value => update("oem", value)} options={[["", "Any OEM requirement"], ...["Yes", "No", "Conditional", "Check documents", "Unknown"].map(value => [value, `OEM: ${value}`])]} />
       <Select label="State or ministry" value={filters.state} onChange={value => update("state", value)} options={[["", "All states / ministries"], ...valuesFor("state")]} />
+      {hasAssigneeSelect && <Select label="Filter by assignee" value={filters.assignee} onChange={value => update("assignee", value)} options={[["all", "All assignees"], ["", "Unassigned"], ...assignees.map(name => [name, name])]} />}
     </div>
     {hasFilters && <button type="button" className="clear-filters" onClick={reset}><X size={14} /> Clear filters</button>}
   </div>;
@@ -218,7 +237,19 @@ function FavoriteButton({ tender, saved, busy, toggle, labeled = false }) {
   </button>;
 }
 
-function TenderList({ tenders, select, favorites, saving, toggle }) {
+function TenderAssignee({ tender, assignment }) {
+  const update = assignment.updates[tender.id];
+  const value = update?.pending ?? tender.assignee ?? "";
+  const saving = update?.pending !== undefined;
+  return <div className="tender-assignment">
+    <Select label={`Assignee for ${tender.id}`} value={value} icon={saving ? RefreshCw : UserRound}
+      className={`assignment-select ${value ? "assigned" : ""}`} busy={saving} disabled={saving || assignment.loading}
+      options={[["", "Unassigned"], ...assignment.assignees.map(name => [name, name])]} onChange={assignee => assignment.save(tender.id, assignee)} />
+    {update?.error && <p className="filter-error" role="alert">{update.error}</p>}
+  </div>;
+}
+
+function TenderList({ tenders, select, favorites, saving, toggle, assignment }) {
   return <ul className="tender-list" role="list">{tenders.map(tender => {
     const deadline = [displayDate(tender.closes), displayTime(tender.closes)].filter(Boolean).join(", ");
     const emd = tender.amount !== null ? `EMD ${currency.format(tender.amount)}` : { No: "No EMD", Yes: "EMD required" }[tender.emd];
@@ -243,6 +274,7 @@ function TenderList({ tenders, select, favorites, saving, toggle }) {
           {tender.status !== "open" && tender.status !== "soon" && <Status status={tender.status} />}
           <ClosingCountdown days={tender.daysLeft} />
           {emd && <span className="tender-emd">{emd}</span>}
+          {assignment.assignees.length > 0 && <TenderAssignee tender={tender} assignment={assignment} />}
         </div>
         <button type="button" className="button primary" aria-label={`View details: ${tender.id}`} onClick={() => select(tender.id)}>View details <ArrowRight size={17} aria-hidden="true" /></button>
       </footer>
@@ -260,11 +292,12 @@ function useModal() {
   return dialog;
 }
 
-function TenderDetails({ tender, close, favorites, saving, toggle, requestDelete }) {
+function TenderDetails({ tender, close, favorites, saving, toggle, requestDelete, assignment }) {
   const dialog = useModal();
   const fields = [
     ["Tender title", FileText, tender.title !== tender.id && tender.title],
     ["Bid number", FileText, <BidReference id={tender.id} />],
+    ["Assignee", UserRound, assignment.assignees.length > 0 && <TenderAssignee tender={tender} assignment={assignment} />],
     ["Category", FileText, tender.category && tender.category.toLowerCase() !== tender.title.toLowerCase() && tender.category],
     ["Closes (IST)", CalendarClock, <div className="bid-closing">
       {tender.closes && <span>{[displayDate(tender.closes), displayTime(tender.closes)].filter(Boolean).join(" · ")}</span>}
@@ -334,6 +367,7 @@ function App() {
   const [model, setModel] = useState(null);
   const [favoriteIds, setFavoriteIds] = useState([]);
   const [saving, setSaving] = useState(new Set());
+  const [assignmentUpdates, setAssignmentUpdates] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState(null);
@@ -429,6 +463,19 @@ function App() {
     setDeletion(id);
   }
 
+  async function saveAssignment(id, assignee) {
+    setAssignmentUpdates(previous => ({ ...previous, [id]: { pending: assignee } }));
+    try {
+      const result = await api("/api/tenders/assignment", {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, assignee }), keepalive: true,
+      });
+      setModel(previous => ({ ...previous, tenders: previous.tenders.map(tender => tender.id === id ? { ...tender, assignee: result.assignee } : tender) }));
+      setAssignmentUpdates(previous => { const next = { ...previous }; delete next[id]; return next; });
+    } catch (failure) {
+      setAssignmentUpdates(previous => ({ ...previous, [id]: { error: failure.message } }));
+    }
+  }
+
   async function confirmDelete() {
     setDeleting(true);
     setDeleteError("");
@@ -453,10 +500,14 @@ function App() {
     return { ...tender, location: tenderLocation(tender.address, tender.state), status: tenderStatus(tender, closes, now), daysLeft: closingDays(closes, now) };
   }), [model, now]);
   const favorites = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const assignees = model?.assignees ?? [];
+  const assignment = { assignees, updates: assignmentUpdates, loading, save: saveAssignment };
   const currentRows = tenders.filter(tender => tender.status !== "closed");
   const closedRows = tenders.filter(tender => tender.status === "closed");
   const favoriteRows = tenders.filter(tender => favorites.has(tender.id));
-  const base = { all: currentRows, closed: closedRows, favorites: favoriteRows }[tab];
+  const isAssignments = tab === "assignments";
+  const canShowRegister = !isAssignments || assignees.length > 0;
+  const base = { all: currentRows, closed: closedRows, favorites: favoriteRows, assignments: filters.showClosed ? tenders : currentRows }[tab];
   const matching = base.filter(tender => {
     const words = filters.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const searchable = [tender.id, tender.title, tender.buyer, tender.department, tender.category, tender.state, ...tender.location.labels].join(" ").toLowerCase();
@@ -465,6 +516,7 @@ function App() {
       && matchesStatus
       && matchesClosingDate(tender.closes, filters.closesFrom, filters.closesTo)
       && (!filters.state || tender.location.filterValues.includes(filters.state))
+      && (!assignees.length || filters.assignee === "all" || (tender.assignee ?? "") === filters.assignee)
       && ["category", "emd", "oem"].every(key => !filters[key] || tender[key] === filters[key]);
   }).sort((a, b) => {
     if (filters.sort === "title") return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
@@ -482,7 +534,10 @@ function App() {
   const isFavorites = tab === "favorites";
   const isClosed = tab === "closed";
   const title = tab === "all" ? "Tender dashboard" : views[tab];
-  const description = { all: "Browse GeM bids, track deadlines, and shortlist tenders.", closed: "Review bids whose closing deadline has passed.", favorites: "Review the tenders saved to your team shortlist." }[tab];
+  const description = {
+    all: "Browse GeM bids, track deadlines, and shortlist tenders.", closed: "Review bids whose closing deadline has passed.",
+    favorites: "Review the tenders saved to your team shortlist.", assignments: "See who owns each bid and which bids still need an assignee.",
+  }[tab];
   const source = model?.source;
   const sourceHint = source ? `${source.name} · ${sourceDateLabels[source.type]} ${displayDate(source.updatedAt)}` : "";
 
@@ -494,18 +549,21 @@ function App() {
       </header>
       <main className="main">
         <div className="page-heading"><div><h1>{title}</h1><p>{description}</p></div>
-          <button type="button" className="button refresh" onClick={() => refresh(true)} disabled={loading || deleting || saving.size > 0}><RefreshCw size={17} className={loading ? "spinning" : ""} /> {loading ? "Refreshing…" : "Refresh data"}</button>
+          <button type="button" className="button refresh" onClick={() => refresh(true)} disabled={loading || deleting || saving.size > 0 || Object.values(assignmentUpdates).some(update => update.pending !== undefined)}><RefreshCw size={17} className={loading ? "spinning" : ""} /> {loading ? "Refreshing…" : "Refresh data"}</button>
         </div>
         {error && <p role="alert" className="notice error">{error}</p>}
         {notice && <p role="status" className="notice success">{notice}</p>}
         {model?.warning && <p role="status" className="notice">{model.warning}</p>}
         {tab === "all" && <Overview tenders={currentRows} favoriteCount={favoriteRows.length} navigate={navigate} changeFilters={changeFilters} now={now} />}
-        <section className="register" aria-labelledby="register-title">
-          <div className="register-heading"><div><h2 id="register-title">{isFavorites ? "Saved tenders" : isClosed ? "Past bids" : "Tender register"}</h2><span className="result-count">{numbers.format(base.length)}</span></div>
+        {canShowRegister ? <section className="register" aria-labelledby="register-title">
+          <div className="register-heading"><div><h2 id="register-title">{isAssignments ? "Bids by assignee" : isFavorites ? "Saved tenders" : isClosed ? "Past bids" : "Tender register"}</h2><span className="result-count">{numbers.format(base.length)}</span></div>
             <Select label="Sort tenders" className="sort" icon={ArrowDownUp} value={filters.sort} onChange={value => changeFilters({ ...filters, sort: value })} options={[["closing", isClosed ? "Earliest closing" : "Upcoming first"], ["latest", "Latest closing"], ["title", "Item name A–Z"]]} />
           </div>
-          <FilterBar key={tab} tab={tab} filters={filters} update={(key, value) => changeFilters({ ...filters, [key]: value })} reset={() => changeFilters({ ...initialFilters, sort: filters.sort })} tenders={base} />
-          {visible.length > 0 ? <TenderList tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} /> : <div className="empty" role="status">
+          {isAssignments && <AssignmentFilters tenders={base} assignees={assignees} selected={filters.assignee} showClosed={filters.showClosed}
+            select={assignee => changeFilters({ ...filters, assignee })}
+            toggleClosed={showClosed => changeFilters({ ...filters, showClosed, status: !showClosed && filters.status === "closed" ? "" : filters.status })} />}
+          <FilterBar key={tab} tab={tab} filters={filters} update={(key, value) => changeFilters({ ...filters, [key]: value })} reset={() => changeFilters({ ...initialFilters, sort: filters.sort })} tenders={base} assignees={assignees} />
+          {visible.length > 0 ? <TenderList tenders={visible} select={setSelection} favorites={favorites} saving={saving} toggle={toggle} assignment={assignment} /> : <div className="empty" role="status">
             {isFavorites && !base.length ? <Star size={24} /> : <FolderOpen size={25} />}
             <strong>{loading ? "Loading tenders…" : !model ? "Tenders unavailable" : isFavorites && !base.length ? "No favorites yet" : !base.length ? isClosed ? "No closed tenders yet" : "No current tenders" : "No matching tenders"}</strong>
             {!loading && <p>{isFavorites && !base.length ? "Star a tender to save it here." : base.length ? "Try a different search or clear your filters." : ""}</p>}
@@ -515,11 +573,15 @@ function App() {
           <div className="register-footer"><span aria-live="polite">{matching.length ? `Showing ${numbers.format(start + 1)}–${numbers.format(start + visible.length)} of ${numbers.format(matching.length)} ${matching.length === 1 ? "tender" : "tenders"}` : "0 tenders"}</span>
             {totalPages > 1 && <div className="pagination"><button type="button" className="icon-button" disabled={currentPage === 1} aria-label="Previous page" onClick={() => setPage(currentPage - 1)}><ChevronLeft size={18} /></button><span>{currentPage} / {totalPages}</span><button type="button" className="icon-button" disabled={currentPage === totalPages} aria-label="Next page" onClick={() => setPage(currentPage + 1)}><ChevronRight size={18} /></button></div>}
           </div>
-        </section>
+        </section> : <div className="register empty" role="status">
+          <UserRound size={24} aria-hidden="true" />
+          <strong>{loading ? "Loading assignments…" : "Assignments unavailable"}</strong>
+          {!loading && <p>Connect the dashboard to the updated GeM Apps Script to view and assign bids.</p>}
+        </div>}
         {sourceHint && <footer className="main-footer"><Database size={14} /> {sourceHint}</footer>}
       </main>
     </div>
-    {selected && !toDelete && <TenderDetails tender={selected} close={() => setSelection(null)} favorites={favorites} saving={saving} toggle={toggle} requestDelete={requestDelete} />}
+    {selected && !toDelete && <TenderDetails tender={selected} close={() => setSelection(null)} favorites={favorites} saving={saving} toggle={toggle} requestDelete={requestDelete} assignment={assignment} />}
     {toDelete && <DeleteTender tender={toDelete} close={() => setDeletion(null)} confirm={confirmDelete} allowed={Boolean(model?.canDelete) && !loading} busy={deleting} error={deleteError} />}
   </div>;
 }
