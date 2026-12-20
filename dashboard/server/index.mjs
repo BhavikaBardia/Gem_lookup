@@ -213,13 +213,17 @@ async function serve(req, res) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Frame-Options", "DENY");
+  const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/health" && (req.method === "GET" || req.method === "HEAD")) {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    return res.end(req.method === "HEAD" ? undefined : "OK");
+  }
   if (credentials && (!req.headers.authorization?.startsWith("Basic ") || !timingSafeEqual(
     credentials, digest(Buffer.from(req.headers.authorization.slice(6), "base64")),
   ))) {
     res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GeM Tenders", charset="UTF-8"', "Cache-Control": "no-store" });
     return res.end("Dashboard sign-in required.");
   }
-  const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/api/tenders" && req.method === "GET") {
     const payload = await withSpecificationLinks(await tenders(url.searchParams.has("refresh")));
     return json(res, 200, { ...payload, sheetUrl });
